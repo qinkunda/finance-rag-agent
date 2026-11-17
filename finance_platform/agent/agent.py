@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import threading
 import time
 import uuid
@@ -14,6 +15,8 @@ from ..database import connect
 from ..enterprise_database import EnterpriseRepository, ensure_state_schema, utc_now
 from ..number_guard import validate_answer_numbers
 from .tools import ToolContext, build_tools
+
+logger = logging.getLogger("finance.agent")
 
 MAX_TOOL_ROUNDS = 6
 MAX_HISTORY_MESSAGES = 8
@@ -150,6 +153,9 @@ class FinanceAgent:
                 on_event({"type": event_type, "request_id": request_id, **payload})
 
         emit("model_started", message=f"正在使用 {model_name} 分析问题", model=model_name)
+        chain = getattr(llm, "fallback_models", None) or []
+        logger.info("[%s] 模型路由：%s｜降级链：%s", request_id, model_name,
+                    " → ".join(chain) if chain else "（无）")
         ctx = ToolContext(root=self.root, db_path=self.db_path, identity=identity)
         roles = "、".join(identity.get("roles") or ["employee"])
         prior = self._load_history(session_id)
@@ -280,7 +286,8 @@ class FinanceAgent:
 
         data: dict[str, Any] = {
             "copilot": True, "execution_mode": execution_mode, "question": question,
-            "audit_request_id": request_id,
+            "audit_request_id": request_id, "model_used": model_name,
+            "model_fell_back": any(step["step"] == "model_fallback" for step in trace),
             "numeric_guard": {"valid": validation.valid, "missing": list(validation.missing),
                               "checked": list(validation.checked)},
         }
@@ -294,6 +301,8 @@ class FinanceAgent:
                     chart_svg=viz["chart"]["svg"], detail=detail)
             data.update(viz)
         unique_citations = list({item["chunk_id"]: item for item in citations}.values())
+        logger.info("[%s] 回答完成：模型=%s 状态=%s 工具=%s", request_id, model_name, status,
+                    ",".join(tools_used) or "（无）")
         emit("model_completed", message="回答已完成校验", status=status, model=model_name)
         return {
             "answer": final, "status": status, "scenario": "agent_tool_calling", "data": data,

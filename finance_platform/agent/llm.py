@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any
 
@@ -7,9 +8,17 @@ import httpx
 
 from ..llm_routing import model_for_question
 
-# 内置兜底链：主模型不可用（免费额度用尽/未开启/限流）时按顺序降级。
-# 速度优先：主力 qwen-flash（快）；qwen3.7-max 作出错兜底；思维模型（qwen4-max）响应慢且易漏思维残渣，不进链。
-DEFAULT_FALLBACK_MODELS = ["qwen3.7-max-2026-06-08", "qwen-flash"]
+logger = logging.getLogger("finance.agent.llm")
+
+# 内置兜底链：主模型不可用（免费额度用尽/未开启/限流/模型不存在）时按顺序逐档降级。
+# 以下每一档均已用本仓 key 实测通过 chat 与 function-calling（tool_calls 真实发出）；
+# 顺序：先同级更强（qwen3.7-max），再跨档千问（qwen-plus-latest/qwen3.5-plus），
+# 再跨厂商（deepseek-v4.1-flash），最后回到轻量快档（qwen3.6-flash/qwen-flash）。
+# 与主模型同名档位会被自动剔除（见 __init__ 去重），思维模型响应慢且易漏思维残渣，不进链。
+DEFAULT_FALLBACK_MODELS = [
+    "qwen3.7-max", "qwen-plus-latest", "qwen3.5-plus",
+    "deepseek-v4.1-flash", "qwen3.6-flash", "qwen-flash",
+]
 
 
 class LLMError(RuntimeError):
@@ -64,8 +73,11 @@ class OpenAICompatibleLLM:
             recoverable = ("model_not_found" in message or "Model not exist" in message
                            or "quota" in message.lower())
             if not recoverable or not self.fallback_models:
+                logger.warning("模型 %s 调用失败（不可降级）：%s", self.model, message[:200])
                 raise
             from_model = self.model
+            logger.warning("模型 %s 不可用（%s），开始降级链：%s",
+                           from_model, message[:120], " → ".join(self.fallback_models))
             last_exc: LLMError = exc
             for candidate in list(self.fallback_models):
                 self.model = candidate
@@ -74,12 +86,16 @@ class OpenAICompatibleLLM:
                 except LLMError as sub_exc:
                     self.last_error = f"{candidate}: {sub_exc}"
                     last_exc = sub_exc
+                    logger.warning("降级档 %s 也不可用：%s", candidate, str(sub_exc)[:120])
                     continue
                 result["actual_model"] = candidate
                 result["fallback_from"] = from_model
                 self.last_error = f"{from_model}: {exc}"
                 self.fallback_models = []
+                logger.info("降级成功：%s → %s，本轮起固定使用该模型", from_model, candidate)
                 return result
+            logger.error("降级链全部失败（共 %d 档），最后错误：%s",
+                         len(self.fallback_models) + 1, str(last_exc)[:200])
             raise last_exc
 
     def _chat_once(self, messages: list[dict], tools: list[dict] | None,

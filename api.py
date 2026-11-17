@@ -36,6 +36,23 @@ except ImportError:
     pass
 
 STATIC_INDEX = ROOT / "static" / "index.html"
+
+# 智能体运行日志：每次回答在控制台（uvicorn 输出）打印实际使用的模型与降级链，
+# 便于演示与排障时直接看到“这条回答是谁生成的”。
+import logging  # noqa: E402
+
+_finance_logger = logging.getLogger("finance")
+_finance_logger.setLevel(logging.INFO)
+if not _finance_logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s"))
+    _finance_logger.addHandler(_handler)
+    _finance_logger.propagate = False
+
+# 两条离线链路的引擎名，用于页面“生成模型”标注与控制台日志。
+COPILOT_ENGINE = "离线规则解析／模板摘要（copilot）"
+PLATFORM_ENGINE = "统一编排确定性工具（unified_platform）"
+
 app = FastAPI(title="星汉财务统一智能平台（合成演示）", version="0.4.0")
 
 
@@ -146,6 +163,14 @@ def repository() -> EnterpriseRepository:
     return get_workflow().repository
 
 
+def _label_engine(result: dict[str, Any], engine: str) -> dict[str, Any]:
+    """给非 LLM 链路的结果补上"用的是什么"标注，前端依据区与日志统一取用。"""
+    data = result.setdefault("data", {})
+    data.setdefault("execution_mode", engine)
+    data.setdefault("model_used", "")
+    return result
+
+
 def execute_assistant(question: str, session_id: str,
                       on_event: Callable[[dict], None] | None = None) -> dict[str, Any]:
     def emit(event_type: str, **payload) -> None:
@@ -165,16 +190,19 @@ def execute_assistant(question: str, session_id: str,
                 question=question, tool_name="llm_gateway", arguments={}, result=str(exc), status="error",
                 execution_mode="fallback",
             )
+            logging.getLogger("finance.agent").warning("LLM 链路全链失败，已切换离线规则引擎：%s", str(exc)[:200])
             emit("fallback", message="在线模型暂不可用，已切换离线规则引擎")
     emit("tool_started", message="正在执行离线分析", tool="copilot")
     result = get_copilot().try_handle(question, session_id)
     if result is not None:
         emit("tool_completed", message="离线分析完成", tool="copilot", status=result["status"])
-        return result
+        logging.getLogger("finance.agent").info("离线分析完成：引擎=%s 状态=%s", COPILOT_ENGINE, result["status"])
+        return _label_engine(result, COPILOT_ENGINE)
     emit("tool_started", message="正在执行统一业务工具", tool="unified_platform")
     result = get_platform().handle_enterprise(question, session_id)
     emit("tool_completed", message="业务工具执行完成", tool="unified_platform", status=result["status"])
-    return result
+    logging.getLogger("finance.agent").info("业务工具执行完成：引擎=%s 状态=%s", PLATFORM_ENGINE, result["status"])
+    return _label_engine(result, PLATFORM_ENGINE)
 
 
 @app.exception_handler(PermissionError)
