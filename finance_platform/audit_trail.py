@@ -4,7 +4,7 @@ import json
 import sqlite3
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -91,3 +91,85 @@ class AgentAuditTrail:
     def count(self) -> int:
         with connect(self.db_path) as conn:
             return conn.execute("SELECT COUNT(*) FROM agent_audit_events").fetchone()[0]
+
+    def stats(self, *, days: int | None = None) -> dict[str, Any]:
+        """聚合已有审计事件，只读；不写库、不调用模型。
+
+        统计口径全部来自 agent_audit_events 的既有字段，不做推断：
+        - 失败：status='error'；拦截：status='guard_blocked'；权限拦截：status='permission_denied'
+        - 模型降级：execution_mode='fallback'（网关不可用）或 execution_mode 含“回退”（主模型降级）
+        """
+        clauses: list[str] = []
+        params: list[Any] = []
+        if days is not None:
+            days = min(max(int(days), 1), 365)
+            since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+            clauses.append("created_at>=?")
+            params.append(since)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+
+        with connect(self.db_path) as conn:
+            total = conn.execute(f"SELECT COUNT(*) FROM agent_audit_events{where}", params).fetchone()[0]
+            if not total:
+                return {"total": 0, "window_days": days, "failure_rate": 0.0, "guard_blocked_rate": 0.0,
+                        "permission_denied_rate": 0.0, "avg_latency_ms": 0, "max_latency_ms": 0,
+                        "distinct_users": 0, "distinct_sessions": 0, "by_status": [], "by_tool": [],
+                        "by_day": [], "by_execution_mode": [], "model_fallbacks": 0,
+                        "status_counts": {"error": 0, "guard_blocked": 0, "permission_denied": 0}}
+
+            status_rows = conn.execute(
+                f"SELECT status,COUNT(*) AS n FROM agent_audit_events{where} GROUP BY status ORDER BY n DESC", params
+            ).fetchall()
+            tool_rows = conn.execute(
+                f"""SELECT tool_name,COUNT(*) AS n,
+                           SUM(CASE WHEN status='error' THEN 1 ELSE 0 END) AS errors,
+                           SUM(CASE WHEN status='guard_blocked' THEN 1 ELSE 0 END) AS blocked,
+                           AVG(latency_ms) AS avg_latency,MAX(latency_ms) AS max_latency
+                    FROM agent_audit_events{where}
+                    GROUP BY tool_name ORDER BY n DESC,tool_name""", params
+            ).fetchall()
+            day_rows = conn.execute(
+                f"""SELECT substr(created_at,1,10) AS day,COUNT(*) AS n
+                    FROM agent_audit_events{where} GROUP BY day ORDER BY day DESC LIMIT 14""", params
+            ).fetchall()
+            mode_rows = conn.execute(
+                f"SELECT execution_mode,COUNT(*) AS n FROM agent_audit_events{where} "
+                f"GROUP BY execution_mode ORDER BY n DESC", params
+            ).fetchall()
+            summary = conn.execute(
+                f"""SELECT COUNT(DISTINCT user_id) AS users,COUNT(DISTINCT session_id) AS sessions,
+                           AVG(latency_ms) AS avg_latency,MAX(latency_ms) AS max_latency
+                    FROM agent_audit_events{where}""", params
+            ).fetchone()
+            fallbacks = conn.execute(
+                f"""SELECT COUNT(*) FROM agent_audit_events{where}
+                    {"AND" if where else "WHERE"} (execution_mode='fallback' OR execution_mode LIKE '%回退%')""",
+                params
+            ).fetchone()[0]
+
+        status_counts = {row["status"]: row["n"] for row in status_rows}
+        errors = status_counts.get("error", 0)
+        blocked = status_counts.get("guard_blocked", 0)
+        denied = status_counts.get("permission_denied", 0)
+        return {
+            "total": total,
+            "window_days": days,
+            "failure_rate": round(errors / total, 4),
+            "guard_blocked_rate": round(blocked / total, 4),
+            "permission_denied_rate": round(denied / total, 4),
+            "avg_latency_ms": round(summary["avg_latency"] or 0),
+            "max_latency_ms": summary["max_latency"] or 0,
+            "distinct_users": summary["users"],
+            "distinct_sessions": summary["sessions"],
+            "model_fallbacks": fallbacks,
+            "status_counts": {"error": errors, "guard_blocked": blocked, "permission_denied": denied},
+            "by_status": [{"status": row["status"], "count": row["n"],
+                           "ratio": round(row["n"] / total, 4)} for row in status_rows],
+            "by_tool": [{"tool_name": row["tool_name"], "count": row["n"], "errors": row["errors"],
+                         "guard_blocked": row["blocked"], "avg_latency_ms": round(row["avg_latency"] or 0),
+                         "max_latency_ms": row["max_latency"],
+                         "failure_rate": round((row["errors"] or 0) / row["n"], 4)} for row in tool_rows],
+            "by_day": [{"day": row["day"], "count": row["n"]} for row in day_rows],
+            "by_execution_mode": [{"execution_mode": row["execution_mode"] or "离线规则",
+                                   "count": row["n"]} for row in mode_rows],
+        }

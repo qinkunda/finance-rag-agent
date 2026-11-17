@@ -256,6 +256,7 @@
       <section class="view" id="view-admin">
         <div class="page-head"><div><h2>变更管理</h2><p>当前状态即时生效，变更前后快照、执行人和生效时间完整留痕。</p></div><span class="page-code">EFFECTIVE CHANGE</span></div>
         <div id="admin-content"><div class="empty">正在读取主数据…</div></div>
+        <div class="panel" style="margin-top:16px"><div class="panel-head"><h3>智能体运行统计</h3><div class="form-actions"><select id="audit-stats-window" class="compact-select" aria-label="统计时间窗口"><option value="">全部时间</option><option value="7">近 7 天</option><option value="30">近 30 天</option><option value="90">近 90 天</option></select><button class="btn secondary small" id="audit-stats-refresh" type="button">刷新</button></div></div><div class="panel-body" id="audit-stats-content"><div class="empty">进入变更管理后加载工具调用统计。</div></div></div>
         <div class="panel" style="margin-top:16px"><div class="panel-head"><h3>智能体审计日志</h3><button class="btn secondary small" id="audit-refresh" type="button">刷新</button></div><div class="panel-body" id="audit-content"><div class="empty">进入变更管理后加载工具调用记录。</div></div></div>
       </section>
       <section class="view" id="view-assistant">
@@ -710,6 +711,25 @@ function renderAdmin() {
   }
   bindAdminForms();
 }
+function pct(value) { return `${(Number(value) * 100).toFixed(1)}%`; }
+function metric(value, label) { return `<div class="metric"><span class="metric-value">${esc(String(value))}</span><span class="metric-label">${esc(label)}</span></div>`; }
+function renderAuditStats(s) {
+  if (!s.total) return '<div class="empty">所选时间窗口内暂无工具调用记录。向统一助手提问后刷新这里即可查看。</div>';
+  const head = `<div class="metrics">${metric(s.total, '工具调用总次数')}${metric(pct(s.failure_rate), `失败率（${s.status_counts.error} 次）`)}${metric(pct(s.guard_blocked_rate), `数字守卫拦截率（${s.status_counts.guard_blocked} 次）`)}${metric(s.model_fallbacks, '模型降级次数')}</div>`;
+  const sub = `<div class="metrics">${metric(`${s.avg_latency_ms} ms`, '平均耗时')}${metric(`${s.max_latency_ms} ms`, '最长耗时')}${metric(s.distinct_sessions, '涉及会话数')}${metric(s.distinct_users, '涉及用户数')}</div>`;
+  const tools = s.by_tool.length ? `<h4>按工具拆分</h4><div class="data-list">${s.by_tool.map(x => `<div class="data-row"><strong>${esc(x.tool_name)}｜${x.count} 次｜失败率 ${esc(pct(x.failure_rate))}</strong><small>失败 ${x.errors} 次｜数字守卫拦截 ${x.guard_blocked} 次｜平均 ${x.avg_latency_ms} ms｜最长 ${x.max_latency_ms} ms</small></div>`).join('')}</div>` : '';
+  const days = s.by_day.length ? `<h4>按日调用量（最近 ${s.by_day.length} 个有记录的日期）</h4><div class="data-list">${s.by_day.map(x => `<div class="data-row"><strong>${esc(x.day)}（UTC）</strong><small>${x.count} 次调用</small></div>`).join('')}</div>` : '';
+  const modes = s.by_execution_mode.length ? `<h4>执行方式分布</h4><div class="data-list">${s.by_execution_mode.map(x => `<div class="data-row"><strong>${esc(x.execution_mode)}</strong><small>${x.count} 次｜占比 ${esc(pct(x.count / s.total))}</small></div>`).join('')}</div>` : '';
+  const windowLabel = s.window_days ? `近 ${s.window_days} 天` : '全部时间';
+  return `<div class="notice">统计窗口：${esc(windowLabel)}｜数据全部来自 <code>agent_audit_events</code> 已有记录，只读聚合，不写库、不调用模型。</div>${head}${sub}${tools}${days}${modes}`;
+}
+async function loadAuditStats() {
+  try {
+    const days = $('audit-stats-window').value;
+    const stats = await api(`/enterprise/audit-stats?session_id=${encodeURIComponent(state.sessionId)}${days ? `&days=${encodeURIComponent(days)}` : ''}`);
+    $('audit-stats-content').innerHTML = renderAuditStats(stats);
+  } catch (error) { $('audit-stats-content').innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
+}
 async function loadAuditEvents() {
   try {
     const events = await api(`/enterprise/audit-events?session_id=${encodeURIComponent(state.sessionId)}&limit=50`);
@@ -717,7 +737,9 @@ async function loadAuditEvents() {
   } catch (error) { $('audit-content').innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
 }
 $('audit-refresh').addEventListener('click', loadAuditEvents);
-async function loadAdmin() { try { state.admin=await api(`/enterprise/admin-data?session_id=${encodeURIComponent(state.sessionId)}`); renderAdmin(); await loadAuditEvents(); } catch(error) { $('admin-content').innerHTML=`<div class="empty">${esc(error.message)}</div>`; } }
+$('audit-stats-refresh').addEventListener('click', loadAuditStats);
+$('audit-stats-window').addEventListener('change', loadAuditStats);
+async function loadAdmin() { try { state.admin=await api(`/enterprise/admin-data?session_id=${encodeURIComponent(state.sessionId)}`); renderAdmin(); await Promise.all([loadAuditEvents(), loadAuditStats()]); } catch(error) { $('admin-content').innerHTML=`<div class="empty">${esc(error.message)}</div>`; } }
 function renderUserOptions() {
   const selected = state.identity?.user_id || $('user-select').value;
   $('user-select').innerHTML=state.users.map(x=>`<option value="${esc(x.user_id)}" ${x.status!=='active'?'disabled':''}>${esc(x.display_name)}｜${esc(x.user_id)}${x.status!=='active'?'（已停用）':''}</option>`).join('');

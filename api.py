@@ -402,6 +402,14 @@ def enterprise_audit_events(session_id: str, limit: int = 50, tool_name: str | N
     return get_audit().list_events(limit=limit, tool_name=tool_name)
 
 
+@app.get("/enterprise/audit-stats")
+def enterprise_audit_stats(session_id: str, days: int | None = None) -> dict[str, Any]:
+    identity = repository().identity(session_id)
+    if not set(identity["roles"]) & {"admin", "finance_manager", "auditor"}:
+        raise PermissionError("仅审计员、财务负责人和系统管理员可查看智能体审计统计")
+    return get_audit().stats(days=days)
+
+
 @app.get("/enterprise/admin-data")
 def enterprise_admin_data(session_id: str) -> dict[str, Any]:
     identity = repository().identity(session_id)
