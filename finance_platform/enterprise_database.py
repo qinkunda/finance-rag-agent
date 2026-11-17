@@ -111,6 +111,25 @@ CREATE INDEX idx_exception_item ON exceptions(item_id, status);
 CREATE INDEX idx_change_entity ON change_events(entity_type, entity_id);
 """
 
+# 运行时状态表：确认门待办与智能体会话记忆落库，允许跨进程共享同一业务库。
+# 与 ENTERPRISE_SCHEMA 分离：对既有业务库可幂等补建，无需重建。
+STATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS pending_actions (
+    session_id TEXT PRIMARY KEY, action_json TEXT NOT NULL, role TEXT NOT NULL,
+    created_at TEXT NOT NULL, expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_messages (
+    session_id TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL,
+    content TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY(session_id, seq)
+);
+"""
+
+
+def ensure_state_schema(conn: sqlite3.Connection) -> None:
+    """幂等补建运行时状态表（pending_actions / agent_messages）。"""
+    conn.executescript(STATE_SCHEMA)
+
 ROLE_ASSIGNEE = {
     "finance_reviewer": "U-FIN-REVIEW", "finance_bp": "U-FIN-BP",
     "finance_manager": "U-FIN-HEAD", "treasury": "U-TREASURY",
@@ -317,6 +336,7 @@ def _load_payment_workflows(conn: sqlite3.Connection, raw: Path) -> None:
 
 def ensure_enterprise_schema(conn: sqlite3.Connection, root: Path) -> None:
     conn.executescript(ENTERPRISE_SCHEMA)
+    ensure_state_schema(conn)
     raw = root / "data" / "raw"
     _load_organization(conn, raw)
     _load_document_states(conn, root)

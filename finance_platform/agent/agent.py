@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..audit_trail import AgentAuditTrail
-from ..enterprise_database import EnterpriseRepository
+from ..database import connect
+from ..enterprise_database import EnterpriseRepository, ensure_state_schema, utc_now
 from ..number_guard import validate_answer_numbers
 from .tools import ToolContext, build_tools
 
@@ -100,8 +101,39 @@ class FinanceAgent:
         self.repo = EnterpriseRepository(self.db_path)
         self.audit = AgentAuditTrail(self.db_path)
         self.tools = build_tools()
-        self._histories: dict[str, list[dict]] = {}
         self._lock = threading.Lock()
+
+    # ---- 会话记忆：SQLite 存储，跨进程共享，只保留最近 8 条 ----
+
+    def _load_history(self, session_id: str) -> list[dict]:
+        with connect(self.db_path) as conn:
+            ensure_state_schema(conn)
+            rows = conn.execute(
+                "SELECT role, content FROM agent_messages WHERE session_id=? ORDER BY seq DESC LIMIT ?",
+                (session_id, MAX_HISTORY_MESSAGES),
+            ).fetchall()
+        return [{"role": row["role"], "content": row["content"]} for row in reversed(rows)]
+
+    def _append_history(self, session_id: str, messages: list[dict]) -> None:
+        now = utc_now()
+        with self._lock, connect(self.db_path) as conn:
+            ensure_state_schema(conn)
+            row = conn.execute(
+                "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM agent_messages WHERE session_id=?",
+                (session_id,),
+            ).fetchone()
+            seq = row["max_seq"]
+            for message in messages:
+                seq += 1
+                conn.execute(
+                    "INSERT INTO agent_messages VALUES (?,?,?,?,?)",
+                    (session_id, seq, message["role"], message["content"], now),
+                )
+            conn.execute(
+                "DELETE FROM agent_messages WHERE session_id=? AND seq <= "
+                "(SELECT MAX(seq) FROM agent_messages WHERE session_id=?) - ?",
+                (session_id, session_id, MAX_HISTORY_MESSAGES),
+            )
 
     def try_handle(self, question: str, session_id: str,
                    on_event: Callable[[dict], None] | None = None) -> dict | None:
@@ -120,8 +152,7 @@ class FinanceAgent:
         emit("model_started", message=f"正在使用 {model_name} 分析问题", model=model_name)
         ctx = ToolContext(root=self.root, db_path=self.db_path, identity=identity)
         roles = "、".join(identity.get("roles") or ["employee"])
-        with self._lock:
-            prior = list(self._histories.get(session_id, []))
+        prior = self._load_history(session_id)
         messages = [
             {"role": "system", "content": _SYSTEM_PROMPT.format(roles=roles, level=identity.get("level") or "员工")},
             *prior,
@@ -242,11 +273,10 @@ class FinanceAgent:
                     "rejected_answer": original_final if not validation.valid else None},
             status=status, model_name=model_name, execution_mode=execution_mode,
         )
-        with self._lock:
-            history = self._histories.setdefault(session_id, [])
-            history.append({"role": "user", "content": question})
-            history.append({"role": "assistant", "content": final})
-            del history[:-MAX_HISTORY_MESSAGES]
+        self._append_history(session_id, [
+            {"role": "user", "content": question},
+            {"role": "assistant", "content": final},
+        ])
 
         data: dict[str, Any] = {
             "copilot": True, "execution_mode": execution_mode, "question": question,

@@ -1,20 +1,26 @@
 """统一财务平台编排：一个会话入口、共用知识与业务工具、受控写操作。"""
 from __future__ import annotations
 
+import json
 import os
 import re
 import threading
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from .audit_trail import AgentAuditTrail
-from .database import FinanceRepository
+from .database import FinanceRepository, connect
+from .enterprise_database import ensure_state_schema, utc_now
 from .ingestion import ROOT
 from .policy_search import PolicySearch
 from .scenarios import BudgetService, FinanceData, PaymentService, ReconciliationService
 from .travel import TravelService
+
+# 待确认动作的有效期：超时视为失效，避免悬挂确认门
+PENDING_TTL_SECONDS = 1800
 
 REQUEST_ID_RE = re.compile(r"(?<![A-Z0-9])PR-\d+(?![A-Z0-9])", re.I)
 BUDGET_ID_RE = re.compile(r"(?<![A-Z0-9])BR-\d+(?![A-Z0-9])", re.I)
@@ -42,8 +48,40 @@ class UnifiedFinancePlatform:
         self.reconciliation = ReconciliationService(self.data)
         self.travel = TravelService(self.data)
         self.audit = AgentAuditTrail(self.data.db_path)
-        self._pending: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
+
+    # ---- 待确认动作：SQLite 存储，跨进程共享，30 分钟过期 ----
+
+    def _pending_put(self, session_id: str, action: dict[str, Any]) -> None:
+        now = utc_now()
+        expires = (datetime.now(timezone.utc) + timedelta(seconds=PENDING_TTL_SECONDS)).isoformat()
+        with self._lock, connect(self.data.db_path) as conn:
+            ensure_state_schema(conn)
+            conn.execute("DELETE FROM pending_actions WHERE expires_at < ?", (now,))
+            conn.execute(
+                "INSERT OR REPLACE INTO pending_actions VALUES (?,?,?,?,?)",
+                (session_id, json.dumps(action, ensure_ascii=False), action["role"], now, expires),
+            )
+
+    def _pending_get(self, session_id: str) -> dict[str, Any] | None:
+        with self._lock, connect(self.data.db_path) as conn:
+            ensure_state_schema(conn)
+            row = conn.execute(
+                "SELECT action_json, expires_at FROM pending_actions WHERE session_id=?", (session_id,)
+            ).fetchone()
+            if not row:
+                return None
+            if row["expires_at"] < utc_now():
+                conn.execute("DELETE FROM pending_actions WHERE session_id=?", (session_id,))
+                return None
+            return json.loads(row["action_json"])
+
+    def _pending_pop(self, session_id: str) -> dict[str, Any] | None:
+        action = self._pending_get(session_id)
+        with self._lock, connect(self.data.db_path) as conn:
+            ensure_state_schema(conn)
+            conn.execute("DELETE FROM pending_actions WHERE session_id=?", (session_id,))
+        return action
 
     def refresh(self) -> None:
         """主数据变更后刷新统一业务工具，保留同一知识目录和会话入口。"""
@@ -163,8 +201,7 @@ class UnifiedFinancePlatform:
         return action
 
     def _confirm(self, session_id: str, role: str) -> dict[str, Any]:
-        with self._lock:
-            action = self._pending.get(session_id)
+        action = self._pending_get(session_id)
         if not action:
             return self._base_response(
                 "workflow", "no_pending_action", "当前会话没有待确认的写操作。", {},
@@ -183,8 +220,7 @@ class UnifiedFinancePlatform:
             )
             answer = f"合成工单 {result['ticket_id']} 已写入统一 SQLite 业务库；未连接真实 OA、付款或记账系统。"
             record_id = result["ticket_id"]
-        with self._lock:
-            self._pending.pop(session_id, None)
+        self._pending_pop(session_id)
         trace = [
             {"step": "human_confirmation_gate", "confirmed": True},
             {"step": "write_completed", "system": "local_synthetic_demo", "record_id": record_id},
@@ -192,8 +228,7 @@ class UnifiedFinancePlatform:
         return self._base_response(action["scenario"], "created", answer, result, trace, session_id)
 
     def _cancel(self, session_id: str) -> dict[str, Any]:
-        with self._lock:
-            action = self._pending.pop(session_id, None)
+        action = self._pending_pop(session_id)
         answer = "已取消待确认动作，未写入工单或报销单。" if action else "当前会话没有可取消的待办动作。"
         return self._base_response(
             "workflow", "cancelled" if action else "no_pending_action", answer, {},
@@ -255,10 +290,7 @@ class UnifiedFinancePlatform:
         self.repository.audit("platform", f"{scenario}_precheck", user_role, data["status"], record_id)
         if legacy_writes and any(term in question for term in ACTION_TERMS):
             action = self._prepare_action(response, data, user_role)
-            with self._lock:
-                if len(self._pending) >= 1000:
-                    self._pending.pop(next(iter(self._pending)))
-                self._pending[session_id] = action
+            self._pending_put(session_id, action)
         return response
 
     def handle_enterprise(self, question: str, session_id: str) -> dict[str, Any]:
