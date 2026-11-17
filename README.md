@@ -215,6 +215,7 @@ python -m uvicorn api:app --host 127.0.0.1 --port 8000
 ### 7.8 企业智能体升级
 
 - **审计持久化**：每次 LLM／离线工具调用写入 `agent_audit_events`，记录请求编号、用户、原始问题、参数、结果摘要、状态、模型、耗时和时间。审计员、财务负责人和系统管理员可在“变更管理 → 智能体审计日志”查看，也可调用 `GET /enterprise/audit-events`。
+- **审计数据消费**：“变更管理 → 智能体运行统计”面板对上述审计表做只读聚合，展示工具调用总次数、失败率、数字守卫拦截率、模型降级次数、平均／最长耗时、涉及会话与用户数，并按工具、按日、按执行方式拆分；可按全部时间或近 7／30／90 天切换窗口。统计口径全部来自审计表既有字段（`status`、`execution_mode`、`latency_ms`），不写库、不调用模型、不做推断；接口为 `GET /enterprise/audit-stats`，权限与审计日志一致。
 - **数字校验守卫**：LLM 终稿中的阿拉伯数字、常见中文数字和百分比必须与工具证据匹配；引用编号不参与误判。无法核验时返回 `guard_blocked`，不展示原错误答案；有预填草稿时改用工具直接生成的安全说明。
 - **问答 → 预填 → 人工确认**：`prepare_expense`／`prepare_payment` 只返回结构化草稿，不直接写业务库。前端“填入表单并预览”只填充表单，用户仍须在原表单中确认提交。
 - **流式输出**：`POST /enterprise/assistant/stream` 使用 SSE 推送模型与工具进度，终稿通过数字校验后分段输出，前端打字机渲染，避免未校验数字提前上屏。
@@ -228,7 +229,7 @@ python -m uvicorn api:app --host 127.0.0.1 --port 8000
 | 接口 | 用途 |
 | --- | --- |
 | `GET /enterprise/users` | 获取模拟用户和当前角色 |
-| `POST /enterprise/session` | 建立或复用企业会话；同一编号不能绑定不同用户 |
+| `POST /enterprise/session` | 建立或复用企业会话；会话编号由服务端用 `secrets` 随机签发，客户端自造编号一律 403，同一编号不能绑定不同用户 |
 | `GET /enterprise/workspace` | 可见事项、我的待办、我的申请和可提交付款 |
 | `GET /enterprise/items/{item_id}` | 事项详情、人员姓名、完整流程、业务数据、证据、预算摘要、任务事件和允许动作 |
 | `POST /enterprise/expenses/precheck` | 只读计算报销费用、异常和完整处理人流程，不创建记录 |
@@ -240,6 +241,7 @@ python -m uvicorn api:app --host 127.0.0.1 --port 8000
 | `POST /enterprise/assistant` | 企业权限下的统一只读助手与预填草稿 |
 | `POST /enterprise/assistant/stream` | SSE 工具进度与数字校验后的流式回答 |
 | `GET /enterprise/audit-events` | 审计权限下的智能体工具调用、原始问题与结果查询 |
+| `GET /enterprise/audit-stats` | 审计权限下的工具调用量、失败率、数字守卫拦截率、模型降级次数与耗时聚合；可选 `days` 限定时间窗口（1–365，缺省为全部时间） |
 | `GET /enterprise/graph` | 查询权限范围内的确定性关系图谱 |
 | `GET /enterprise/admin-data` | 变更管理数据与前后快照 |
 | `POST /enterprise/changes/...` | 用户、供应商、预算和制度变更 |
@@ -389,7 +391,8 @@ Server 提供：
 - 检索和动作执行均采用 fail-closed 思路；历史流程事件、任务、异常、支付、凭证和变更记录不因组织变化而删除。
 - API Key 只走本地 `.env` 或环境变量，不得提交、截图分享或写入代码。
 - 真实企业文档接入前必须另行完成授权、分类分级、脱敏和来源登记，不要提交到本仓。
-- 当前会话是模拟身份机制，不等于企业 SSO；真实部署仍需接入企业认证、密钥管理、审计保留策略及真实业务系统。
+- 会话编号由服务端 `secrets.token_hex(16)` 随机签发，客户端传入未签发的编号一律拒绝，避免“猜编号抢占他人会话”；但**选择 `user_id` 即成为该用户**这一点没变，仍是模拟身份，不等于企业 SSO。生产部署必须在服务前置网关完成鉴权（SSO／OIDC／企业微信等），本仓不实现身份认证，仍需自行接入密钥管理、审计保留策略及真实业务系统。
+- 确认门待办（`pending_actions`）与智能体会话记忆（`agent_messages`）落在 SQLite，跨进程共享；多 worker 部署或重启进程后确认门与会话记忆不会丢失。
 
 ## 13. 验证状态
 
@@ -400,7 +403,14 @@ python mcp_server/test_mcp_client.py
 
 本次已实际完成：
 
-- **51 组自动化测试通过**：12 组原平台契约 + 13 组企业平台 + 8 组 Agent + 9 组 Copilot + 5 组审计守卫 + 4 组流式路由；覆盖业务流程、权限、SQLite／Chroma 资源释放、工具调用、数字拦截、预填不写库、审计持久化、SSE 和模型路由。
+- **82 组自动化测试通过**（Windows／Python 3.14／`FINANCE_OFFLINE_DEMO=true` 实测）：
+  - 原平台契约 12 组 + 企业平台 13 组 + Agent 12 组 + Copilot 9 组 + 审计守卫 7 组 + 流式路由 4 组（以上为原有基线 57 组）；
+  - 金标准制度检索验收 5 组（`tests/test_gold_eval.py`，对应 `scripts/eval_gold_retrieval.py` 的六项确定性检查：检索命中、拒答准确率、权限单调性、版本生效期、引用可追溯、数字守卫）；
+  - 状态落库 4 组（`tests/test_state_persistence.py`：确认门跨实例共享、角色不匹配不消费待办、跨实例撤销、会话记忆持久化与截断）；
+  - 会话安全 5 组（`tests/test_session_security.py`：服务端签发编号、拒绝自造编号、不能抢占他人会话、可恢复本人会话、停用用户拒绝）；
+  - 审计统计 11 组（`tests/test_audit_stats.py`：空表契约、失败率／拦截率口径、模型降级双标记、时间窗口过滤与裁剪、只读性、接口权限与真实调用联动）。
+  - 覆盖业务流程、权限、SQLite／Chroma 资源释放、工具调用、数字拦截、预填不写库、审计持久化与聚合、SSE、模型路由、跨进程状态与会话编号安全。
+- **金标准检索验收通过**（`data/labels/gold_policy_queries.json` 10 条：9 条可检索题 + 1 条应拒答题）。运行 `python scripts/eval_gold_retrieval.py`（离线、`FINANCE_RETRIEVAL_MODE=lexical`），2026-11-17 实测结果：hit@1 = 9/9、hit@3 = 9/9、拒答准确 1/1（Q-006 被拦截）、权限无泄漏、权限单调性通过、版本生效期检查 4/4、引用可追溯 27/27、数字守卫注入拦截通过。该口径是新统一平台的确定性验收，与第 11 节的原 RAGAS 历史指标互相独立，不可混用。
 - **真实 MCP stdio 协议测试通过**：发现 6 个工具并完成 6 次协议调用；全量对账结果为 113 笔匹配、7 项差异。
 - **真实浏览器验收通过**：报销退补、PR-001 审批至关闭、PR-019 新建、CNY-OPER-002 对账及 BK-004 复核关闭、图谱与越权拦截、组织／供应商／预算／制度变更、新建报销和统一助手。
 - **桌面与 390px 手机布局验收通过**：逐页检查总览、业务、对账、图谱、变更管理和助手；正常操作无 JavaScript 错误，无横向溢出；弹窗按钮、Esc 和遮罩关闭可用。
