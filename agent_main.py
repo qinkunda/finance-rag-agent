@@ -1,4 +1,8 @@
 """
+LEGACY（原实验链路，保留历史结果，不属于统一企业平台）
+当前智能体实现位于 finance_platform/agent/；本文件仅作历史留存，请勿在新代码中 import。
+详见 README 第 11 节。
+
 agent_main.py — 差旅报销 Agent（Tool Calling + 人工确认门 + 模型自动降级）
 运行: python agent_main.py
 """

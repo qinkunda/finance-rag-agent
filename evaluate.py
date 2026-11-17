@@ -1,4 +1,9 @@
 """
+LEGACY（原实验链路，保留历史结果，不属于统一企业平台）
+历史 RAGAS 指标只对应本文件与原评估集，不是新统一平台的在线验收结果；
+当前验收口径见 scripts/eval_gold_retrieval.py 与 tests/test_gold_eval.py。
+本文件仅作历史留存，请勿在新代码中 import。详见 README 第 11 节。
+
 RAG 评估脚本 - 完整修复版 v2
 修复清单：
 1. eval_llm 复用 main.get_llm() 自动降级（原硬编码 qwen-plus，额度耗尽即全灭）

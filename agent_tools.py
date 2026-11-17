@@ -1,4 +1,8 @@
 """
+LEGACY（原实验链路，保留历史结果，不属于统一企业平台）
+当前工具层位于 finance_platform/agent/tools.py；本文件仅作历史留存，请勿在新代码中 import。
+详见 README 第 11 节。
+
 agent_tools.py — Agent 工具层：查询企业标准库（写操作前的标准核查/预检/建单）
 """
 import os

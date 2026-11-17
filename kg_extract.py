@@ -1,4 +1,8 @@
 """
+LEGACY（原实验链路，保留历史结果，不属于统一企业平台）
+当前企业关系图谱位于 finance_platform/graph.py，直接读取 SQLite 明确关系；
+本文件仅作历史留存，请勿在新代码中 import。详见 README 第 11 节。
+
 kg_extract.py — 用千问从制度文本抽取知识图谱三元组
 运行: python kg_extract.py
 输入: knowledge/ 下的制度 txt（取第一个）

@@ -1,4 +1,8 @@
 """
+LEGACY（原实验链路，保留历史结果，不属于统一企业平台）
+当前企业关系图谱位于 finance_platform/graph.py；本文件仅作历史留存，
+请勿在新代码中 import。详见 README 第 11 节。
+
 build_kg.py — 读取 triples.json，构建知识图谱并生成交互式可视化
 运行: python build_kg.py
 输出: kg.html（双击浏览器打开，可拖拽/缩放的网状图）

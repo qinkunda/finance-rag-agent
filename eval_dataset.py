@@ -1,4 +1,9 @@
 """
+LEGACY（原实验链路，保留历史结果，不属于统一企业平台）
+当前金标准验收集位于 data/labels/gold_policy_queries.json，配套脚本
+scripts/eval_gold_retrieval.py；本文件仅作历史留存，请勿在新代码中 import。
+详见 README 第 11 节。
+
 RAG 评估数据集（20 条）
 分类：事实型 8 条（单点检索）/ 综合型 8 条（跨段落跨文档推理）/ 拒答型 4 条（文档无答案，正确行为是拒答）
 ground_truth 全部摘自 knowledge/ 三份文档原文。
