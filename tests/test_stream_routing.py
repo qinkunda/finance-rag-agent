@@ -21,10 +21,9 @@ class StreamRoutingTest(unittest.TestCase):
         self.suffix = uuid.uuid4().hex[:10]
 
     def session(self, user_id):
-        session_id = f"stream-{user_id}-{self.suffix}"
-        response = self.client.post("/enterprise/session", json={"user_id": user_id, "session_id": session_id})
+        response = self.client.post("/enterprise/session", json={"user_id": user_id})
         self.assertEqual(response.status_code, 200)
-        return session_id
+        return response.json()["session_id"]
 
     def stream(self, session_id, question):
         with self.client.stream("POST", "/enterprise/assistant/stream",

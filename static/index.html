@@ -395,9 +395,8 @@ async function loadWorkspace() {
 async function switchUser(userId) {
   const button = $('switch-user'); setBusy(button, true);
   try {
-    const sessionId = 'web-' + crypto.randomUUID();
-    await api('/enterprise/session', {method:'POST', body:JSON.stringify({user_id:userId, session_id:sessionId})});
-    state.sessionId = sessionId; state.selected = null; state.admin = null; state.expensePreview = null;
+    const created = await api('/enterprise/session', {method:'POST', body:JSON.stringify({user_id:userId})});
+    state.sessionId = created.session_id; state.selected = null; state.admin = null; state.expensePreview = null;
     localStorage.removeItem('finance_selected_item');
     $('expense-form').reset(); $('expense-preview').innerHTML = ''; $('recon-result').innerHTML = '';
     await loadWorkspace(); renderDetail(); showView('overview'); toast(`已进入${state.identity.display_name}的工作台`);

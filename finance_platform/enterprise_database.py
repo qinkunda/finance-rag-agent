@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -371,23 +372,31 @@ class EnterpriseRepository:
             return rows
 
     def create_session(self, user_id: str, session_id: str | None = None) -> dict[str, Any]:
+        """会话编号由服务端签发（secrets 随机值）；客户端只允许"恢复"已存在的本人会话。
+
+        演示项目仍模拟身份（选择 user_id 即成为该用户），但杜绝"自造编号抢占会话"：
+        客户端传入不存在的 session_id 一律拒绝，不再代为创建。
+        """
         from .database import connect
-        session_id = session_id or "enterprise-" + uuid.uuid4().hex
         with connect(self.db_path) as conn:
             user = conn.execute("SELECT status FROM users WHERE user_id=?", (user_id,)).fetchone()
             if not user:
                 raise KeyError("模拟用户不存在")
             if user["status"] != "active":
                 raise PermissionError("该模拟用户已停用，不能建立新会话")
-            existing = conn.execute("SELECT user_id,active FROM sessions WHERE session_id=?", (session_id,)).fetchone()
-            if existing:
+            if session_id:
+                existing = conn.execute(
+                    "SELECT user_id,active FROM sessions WHERE session_id=?", (session_id,)).fetchone()
+                if not existing:
+                    raise PermissionError("会话编号由服务端签发，请重新建立会话")
                 if existing["user_id"] != user_id:
                     raise PermissionError("会话编号已绑定其他用户")
                 if existing["active"]:
                     return self.identity(session_id)
                 conn.execute("UPDATE sessions SET active=1,created_at=? WHERE session_id=?", (utc_now(), session_id))
-            else:
-                conn.execute("INSERT INTO sessions VALUES (?,?,1,?)", (session_id, user_id, utc_now()))
+                return self.identity(session_id)
+            session_id = "sess-" + secrets.token_hex(16)
+            conn.execute("INSERT INTO sessions VALUES (?,?,1,?)", (session_id, user_id, utc_now()))
         return self.identity(session_id)
 
     def identity(self, session_id: str) -> dict[str, Any]:

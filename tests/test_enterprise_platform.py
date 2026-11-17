@@ -197,19 +197,20 @@ class EnterprisePlatformTest(unittest.TestCase):
 
     def test_10_enterprise_api_identity_and_no_legacy_chat_write(self):
         client = TestClient(app)
-        session = client.post("/enterprise/session", json={"user_id": "U-EMP-001", "session_id": "api-enterprise-test"})
+        session = client.post("/enterprise/session", json={"user_id": "U-EMP-001"})
         self.assertEqual(session.status_code, 200)
-        workspace = client.get("/enterprise/workspace", params={"session_id": "api-enterprise-test"})
+        sid = session.json()["session_id"]
+        workspace = client.get("/enterprise/workspace", params={"session_id": sid})
         self.assertEqual(workspace.status_code, 200)
         self.assertEqual(workspace.json()["identity"]["user_id"], "U-EMP-001")
         preview = client.post("/enterprise/expenses/precheck", json={
-            "session_id": "api-enterprise-test", "city": "深圳", "days": 2, "lodging_price": "450"
+            "session_id": sid, "city": "深圳", "days": 2, "lodging_price": "450"
         })
         self.assertEqual(preview.status_code, 200)
         self.assertEqual(preview.json()["total_amount"], "910.00")
         self.assertEqual(preview.json()["next_step"]["assignee_name"], "王衡")
         response = client.post("/enterprise/assistant", json={
-            "session_id": "api-enterprise-test", "question": "帮我报销深圳出差3天，经理级，住宿一晚550"
+            "session_id": sid, "question": "帮我报销深圳出差3天，经理级，住宿一晚550"
         })
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["data"]["level"], "普通员工")
