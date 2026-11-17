@@ -219,7 +219,7 @@ python -m uvicorn api:app --host 127.0.0.1 --port 8000
 - **数字校验守卫**：LLM 终稿中的阿拉伯数字、常见中文数字和百分比必须与工具证据匹配；引用编号不参与误判。无法核验时返回 `guard_blocked`，不展示原错误答案；有预填草稿时改用工具直接生成的安全说明。
 - **问答 → 预填 → 人工确认**：`prepare_expense`／`prepare_payment` 只返回结构化草稿，不直接写业务库。前端“填入表单并预览”只填充表单，用户仍须在原表单中确认提交。
 - **流式输出**：`POST /enterprise/assistant/stream` 使用 SSE 推送模型与工具进度，终稿通过数字校验后分段输出，前端打字机渲染，避免未校验数字提前上屏。
-- **模型路由**：简单问题默认 `qwen-flash`，复杂分析默认 `qwen-plus`；`FINANCE_LLM_FALLBACK_MODEL` 可配置备用模型，回退模型名写入执行轨迹和审计。
+- **模型路由与降级可观测**：简单问题默认 `qwen-flash`，复杂分析默认 `FINANCE_LLM_MODEL`；内置六档降级链 `qwen3.7-max → qwen-plus-latest → qwen3.5-plus → deepseek-v4.1-flash → qwen3.6-flash → qwen-flash`（每一档均经本仓 key 实测支持工具调用；`FINANCE_LLM_FALLBACK_MODELS` 可前置追加自定义档）。主模型额度用尽/不存在时逐档自动回退，鉴权失败等不可恢复错误直接抛出不浪费降级；每次回答在控制台日志打印实际使用模型与降级链，页面"依据与执行轨迹"顶部以"生成模型"标签展示（含降级来源），离线链路则标注引擎名；返回数据带 `data.model_used` / `data.model_fell_back`，审计表 `model_name` / `execution_mode` 同步留痕，统计面板"模型降级次数"聚合展示。
 - **向量检索**：Chroma 记录 `vector_manifest.json` 和 embedding 模型；换模型必须重建索引。检索不可用时返回 `lexical_fallback` 和明确原因，不冒充语义检索。
 
 ## 8. 企业 API 与兼容接口
@@ -403,13 +403,14 @@ python mcp_server/test_mcp_client.py
 
 本次已实际完成：
 
-- **82 组自动化测试通过**（Windows／Python 3.14／`FINANCE_OFFLINE_DEMO=true` 实测）：
+- **95 组自动化测试通过**（Windows／Python 3.14／`FINANCE_OFFLINE_DEMO=true` 实测）：
   - 原平台契约 12 组 + 企业平台 13 组 + Agent 12 组 + Copilot 9 组 + 审计守卫 7 组 + 流式路由 4 组（以上为原有基线 57 组）；
   - 金标准制度检索验收 5 组（`tests/test_gold_eval.py`，对应 `scripts/eval_gold_retrieval.py` 的六项确定性检查：检索命中、拒答准确率、权限单调性、版本生效期、引用可追溯、数字守卫）；
   - 状态落库 4 组（`tests/test_state_persistence.py`：确认门跨实例共享、角色不匹配不消费待办、跨实例撤销、会话记忆持久化与截断）；
   - 会话安全 5 组（`tests/test_session_security.py`：服务端签发编号、拒绝自造编号、不能抢占他人会话、可恢复本人会话、停用用户拒绝）；
-  - 审计统计 11 组（`tests/test_audit_stats.py`：空表契约、失败率／拦截率口径、模型降级双标记、时间窗口过滤与裁剪、只读性、接口权限与真实调用联动）。
-  - 覆盖业务流程、权限、SQLite／Chroma 资源释放、工具调用、数字拦截、预填不写库、审计持久化与聚合、SSE、模型路由、跨进程状态与会话编号安全。
+  - 审计统计 11 组（`tests/test_audit_stats.py`：空表契约、失败率／拦截率口径、模型降级双标记、时间窗口过滤与裁剪、只读性、接口权限与真实调用联动）；
+  - 模型可观测性 13 组（`tests/test_model_observability.py`：内置六档降级链顺序与去重、环境变量追加、降级逐档日志与全链耗尽日志、返回数据 `model_used`／`model_fell_back` 标注、离线链路引擎标注；全部使用桩，零在线调用）。
+  - 覆盖业务流程、权限、SQLite／Chroma 资源释放、工具调用、数字拦截、预填不写库、审计持久化与聚合、SSE、模型路由与降级可观测、跨进程状态与会话编号安全。
 - **金标准检索验收通过**（`data/labels/gold_policy_queries.json` 10 条：9 条可检索题 + 1 条应拒答题）。运行 `python scripts/eval_gold_retrieval.py`（离线、`FINANCE_RETRIEVAL_MODE=lexical`），2026-11-17 实测结果：hit@1 = 9/9、hit@3 = 9/9、拒答准确 1/1（Q-006 被拦截）、权限无泄漏、权限单调性通过、版本生效期检查 4/4、引用可追溯 27/27、数字守卫注入拦截通过。该口径是新统一平台的确定性验收，与第 11 节的原 RAGAS 历史指标互相独立，不可混用。
 - **真实 MCP stdio 协议测试通过**：发现 6 个工具并完成 6 次协议调用；全量对账结果为 113 笔匹配、7 项差异。
 - **真实浏览器验收通过**：报销退补、PR-001 审批至关闭、PR-019 新建、CNY-OPER-002 对账及 BK-004 复核关闭、图谱与越权拦截、组织／供应商／预算／制度变更、新建报销和统一助手。
