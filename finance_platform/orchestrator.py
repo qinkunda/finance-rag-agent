@@ -27,7 +27,7 @@ BUDGET_ID_RE = re.compile(r"(?<![A-Z0-9])BR-\d+(?![A-Z0-9])", re.I)
 ACCOUNT_RE = re.compile(r"CNY-OPER-\d{3}", re.I)
 FINANCE_TERMS = (
     "财务", "报销", "差旅", "住宿", "付款", "合同", "预算", "对账", "发票",
-    "税率", "工单", "质保金", "验收单", "供应商", "成本", "费用",
+    "税率", "工单", "质保金", "验收单", "供应商", "成本", "费用", "账户",
 )
 SENSITIVE_TERMS = ("个人明细", "报销单据", "工资", "薪资", "他人报销")
 ACTION_TERMS = ("提交", "办理", "创建", "生成工单", "发起工单", "建单", "帮我报销")
@@ -104,6 +104,12 @@ class UnifiedFinancePlatform:
         if "出差" in question or "帮我报销" in question or "提交报销" in question:
             return "travel"
         if any(term in question for term in FINANCE_TERMS):
+            return "policy"
+        # 口语兜底：与智能体强制工具门/检索层共用同一本同义词典，
+        # 扩展后命中财务术语的问题进制度检索，不再误判为范围外。
+        from .policy_search import PolicySearch
+        expanded = PolicySearch._expand_query_text(question)
+        if expanded != question and any(term in expanded for term in FINANCE_TERMS):
             return "policy"
         return "out_of_scope"
 

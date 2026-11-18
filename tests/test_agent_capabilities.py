@@ -179,6 +179,38 @@ class AgentCapabilityTest(unittest.TestCase):
                      if e["tool_name"] == "assistant_final")
         self.assertEqual(audit["status"], "fallback_no_tool")
 
+    # ---- 修复三：确定性偏好捕获（不依赖模型自觉调工具）----
+    def test_style_preference_captured_without_model_tool_call(self):
+        # 模型只口头答应、不调 remember 工具时，偏好也必须落库并当次生效
+        llm = MockLLM([final("好的，以后我会先给结论再给依据，尽量简短。")])
+        sid = self.sid()
+        result = FinanceAgent(ROOT, self.db, llm=llm).try_handle(
+            "以后回答尽量简短，先给结论再给依据", sid)
+        self.assertIsNotNone(result, "纯偏好表达不得被强制工具门误兜底")
+        steps = [s for s in result["trace"] if s["step"] == "preference_saved"]
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(steps[0]["key"], "answer_style")
+        self.assertIn("简短", steps[0]["value"])
+        self.assertIn("先结论后依据", steps[0]["value"])
+        # 当次即注入系统提示
+        self.assertIn("answer_style=", llm.calls[0][0]["content"])
+        # 落库可跨会话读取
+        prefs = FinanceAgent(ROOT, self.db, llm=None)._load_preferences("U-EMP-001")
+        self.assertIn("answer_style", prefs)
+
+    def test_non_preference_question_not_captured(self):
+        from finance_platform.agent.agent import _preference_directive
+        self.assertIsNone(_preference_directive("普通员工住宿上限是多少"))
+        self.assertIsNone(_preference_directive("帮我报销深圳出差2天住宿450元"))
+        self.assertIsNotNone(_preference_directive("以后回答尽量简短，先给结论再给依据"))
+
+    # ---- 修复四：离线编排口语路由不再误判范围外 ----
+    def test_offline_route_colloquial_finance_not_out_of_scope(self):
+        from finance_platform.orchestrator import UnifiedFinancePlatform
+        self.assertEqual(UnifiedFinancePlatform.route("货到了但还没人签收确认，能不能直接把钱打过去？"), "policy")
+        self.assertEqual(UnifiedFinancePlatform.route("合作方换收款卡号了，能让机器人帮忙改掉吗？"), "policy")
+        self.assertEqual(UnifiedFinancePlatform.route("今天天气怎么样"), "out_of_scope")
+
 
 if __name__ == "__main__":
     unittest.main()
