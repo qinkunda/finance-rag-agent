@@ -266,6 +266,39 @@ def _prepare_payment(args: dict, ctx: ToolContext) -> ToolResult:
 
 # ---------- 工具注册表 ----------
 
+def _remember_preference(args: dict, ctx: ToolContext) -> ToolResult:
+    """长期记忆写入：按用户存偏好，跨会话生效；只存白名单键，值截断防滥用。"""
+    from ..enterprise_database import ensure_state_schema, utc_now
+    allowed = {"answer_style", "default_city", "report_focus", "language"}
+    key = str(args.get("key") or "").strip()
+    value = str(args.get("value") or "").strip()[:200]
+    if key not in allowed:
+        return ToolResult(f"不支持的偏好键：{key}；可用：{', '.join(sorted(allowed))}", is_error=True)
+    if not value:
+        return ToolResult("偏好值不能为空", is_error=True)
+    with connect(ctx.db_path) as conn:
+        ensure_state_schema(conn)
+        conn.execute(
+            "INSERT INTO agent_preferences VALUES (?,?,?,?) "
+            "ON CONFLICT(user_id,pref_key) DO UPDATE SET pref_value=excluded.pref_value,updated_at=excluded.updated_at",
+            (ctx.identity["user_id"], key, value, utc_now()),
+        )
+    return ToolResult(f"已记住偏好 {key}={value}，之后的会话都会生效。")
+
+
+def _recall_preferences(args: dict, ctx: ToolContext) -> ToolResult:
+    from ..enterprise_database import ensure_state_schema
+    with connect(ctx.db_path) as conn:
+        ensure_state_schema(conn)
+        rows = conn.execute(
+            "SELECT pref_key,pref_value FROM agent_preferences WHERE user_id=? ORDER BY pref_key",
+            (ctx.identity["user_id"],),
+        ).fetchall()
+    if not rows:
+        return ToolResult("当前用户没有已保存的偏好。")
+    return ToolResult("已保存偏好：" + "；".join(f"{r['pref_key']}={r['pref_value']}" for r in rows))
+
+
 def build_tools() -> dict[str, Tool]:
     tools = [
         Tool("analyze_budget",
@@ -304,5 +337,14 @@ def build_tools() -> dict[str, Tool]:
              "检索企业财务制度条款（住宿费上限、报销标准等），返回条款原文与引用。涉及制度依据的问题必须先调用。",
              {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
              _search_policy),
+        Tool("remember_preference",
+             "记住当前用户的长期偏好（跨会话生效）。仅当用户明确表达偏好时调用，如“以后回答简短一点”“我常去上海出差”。",
+             {"type": "object", "properties": {
+                 "key": {"type": "string", "enum": ["answer_style", "default_city", "report_focus", "language"]},
+                 "value": {"type": "string"}}, "required": ["key", "value"]},
+             _remember_preference),
+        Tool("recall_preferences",
+             "读取当前用户已保存的长期偏好。",
+             {"type": "object", "properties": {}}, _recall_preferences),
     ]
     return {t.name: t for t in tools}

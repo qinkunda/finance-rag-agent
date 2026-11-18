@@ -14,12 +14,15 @@ from ..audit_trail import AgentAuditTrail
 from ..database import connect
 from ..enterprise_database import EnterpriseRepository, ensure_state_schema, utc_now
 from ..number_guard import validate_answer_numbers
+from .planner import plan_prompt, plan_question
 from .tools import ToolContext, build_tools
 
 logger = logging.getLogger("finance.agent")
 
 MAX_TOOL_ROUNDS = 6
 MAX_HISTORY_MESSAGES = 8
+# Reflection：终稿数字守卫拦下后，带缺失清单回喂模型自我修正一次；再失败才走确定性兜底。
+MAX_REFLECTION_RETRIES = 1
 
 _SYSTEM_PROMPT = """你是企业财务智能体。当前用户角色：{roles}（职级：{level}）。
 
@@ -138,10 +141,20 @@ class FinanceAgent:
                 (session_id, session_id, MAX_HISTORY_MESSAGES),
             )
 
+    def _load_preferences(self, user_id: str) -> dict[str, str]:
+        with connect(self.db_path) as conn:
+            ensure_state_schema(conn)
+            rows = conn.execute(
+                "SELECT pref_key,pref_value FROM agent_preferences WHERE user_id=? ORDER BY pref_key",
+                (user_id,),
+            ).fetchall()
+        return {row["pref_key"]: row["pref_value"] for row in rows}
+
     def try_handle(self, question: str, session_id: str,
                    on_event: Callable[[dict], None] | None = None) -> dict | None:
         if self.llm is None:
             return None
+        started_total = time.monotonic()
         identity = self.repo.identity(session_id)
         request_id = "REQ-" + uuid.uuid4().hex[:16].upper()
         llm = self.llm.for_question(question) if hasattr(self.llm, "for_question") else self.llm
@@ -159,8 +172,22 @@ class FinanceAgent:
         ctx = ToolContext(root=self.root, db_path=self.db_path, identity=identity)
         roles = "、".join(identity.get("roles") or ["employee"])
         prior = self._load_history(session_id)
+        # 长期记忆：跨会话的用户偏好注入系统提示（按用户隔离）
+        prefs = self._load_preferences(identity["user_id"])
+        system_prompt = _SYSTEM_PROMPT.format(roles=roles, level=identity.get("level") or "员工")
+        if prefs:
+            system_prompt += "\n\n用户长期偏好（须遵守，除非与本次明确要求冲突）：" + "；".join(
+                f"{k}={v}" for k, v in prefs.items())
+        # 最小 Planner：复合请求确定性拆解，注入有序子任务；单意图零开销
+        plan_steps = plan_question(question)
+        trace: list[dict] = [{"step": "model_route", "model": model_name, "request_id": request_id}]
+        if plan_steps:
+            system_prompt += plan_prompt(plan_steps)
+            trace.append({"step": "plan", "steps": [{"index": s.index, "intent": s.intent} for s in plan_steps]})
+            emit("plan_created", message=f"已拆解为 {len(plan_steps)} 个子任务", steps=len(plan_steps))
+            logger.info("[%s] 规划：%s", request_id, " → ".join(s.intent for s in plan_steps))
         messages = [
-            {"role": "system", "content": _SYSTEM_PROMPT.format(roles=roles, level=identity.get("level") or "员工")},
+            {"role": "system", "content": system_prompt},
             *prior,
             {"role": "user", "content": question},
         ]
@@ -168,7 +195,6 @@ class FinanceAgent:
         tools_used: list[str] = []
         evidence: list[Any] = []
         citations: list[dict] = []
-        trace: list[dict] = [{"step": "model_route", "model": model_name, "request_id": request_id}]
         pending_action = None
         final = ""
         for round_index in range(MAX_TOOL_ROUNDS):
@@ -253,6 +279,26 @@ class FinanceAgent:
         original_final = final
         context_texts = [question] + [m.get("content") or "" for m in prior]
         validation = validate_answer_numbers(final, evidence, context_texts=context_texts)
+        # ---- Reflection：守卫拦下后回喂缺失清单，让模型自我修正（有限次数）----
+        reflections = 0
+        while not validation.valid and reflections < MAX_REFLECTION_RETRIES and tools_used:
+            reflections += 1
+            emit("reflection_started", message="终稿数字未通过校验，正在自我修正", attempt=reflections)
+            trace.append({"step": "reflection", "attempt": reflections,
+                          "missing": list(validation.missing)})
+            logger.info("[%s] 反思修正第 %d 次：缺失数字 %s", request_id, reflections,
+                        "、".join(validation.missing))
+            messages.append({"role": "assistant", "content": final})
+            messages.append({"role": "user", "content": (
+                "你的回答中这些数字无法在工具结果中核验：" + "、".join(validation.missing)
+                + "。请重写回答：只使用工具结果中出现过的精确数字，或删去无法核验的数字改为定性描述；"
+                  "不要引入任何新数字。")})
+            resp = llm.chat(messages=messages, tools=None)
+            revised = (resp.get("content") or "").strip()
+            if not revised:
+                break
+            final = revised
+            validation = validate_answer_numbers(final, evidence, context_texts=context_texts)
         status = "completed" if validation.valid else "guard_blocked"
         if not validation.valid:
             if pending_action:
@@ -273,21 +319,25 @@ class FinanceAgent:
             trace.append({"step": "numeric_guard", "status": "passed", "checked": list(validation.checked)})
         self.audit.record(
             request_id=request_id, session_id=session_id, identity=identity, question=question,
-            tool_name="assistant_final", arguments={"tools_used": tools_used},
+            tool_name="assistant_final", arguments={"tools_used": tools_used, "reflections": reflections},
             result={"status": status, "numeric_guard": validation.valid,
                     "missing": list(validation.missing),
                     "rejected_answer": original_final if not validation.valid else None},
             status=status, model_name=model_name, execution_mode=execution_mode,
+            started_at=started_total,
         )
         self._append_history(session_id, [
             {"role": "user", "content": question},
             {"role": "assistant", "content": final},
         ])
 
+        elapsed_ms = round((time.monotonic() - started_total) * 1000)
         data: dict[str, Any] = {
             "copilot": True, "execution_mode": execution_mode, "question": question,
             "audit_request_id": request_id, "model_used": model_name,
             "model_fell_back": any(step["step"] == "model_fallback" for step in trace),
+            "total_latency_ms": elapsed_ms, "reflections": reflections,
+            "plan_steps": len(plan_steps),
             "numeric_guard": {"valid": validation.valid, "missing": list(validation.missing),
                               "checked": list(validation.checked)},
         }
@@ -301,9 +351,10 @@ class FinanceAgent:
                     chart_svg=viz["chart"]["svg"], detail=detail)
             data.update(viz)
         unique_citations = list({item["chunk_id"]: item for item in citations}.values())
-        logger.info("[%s] 回答完成：模型=%s 状态=%s 工具=%s", request_id, model_name, status,
-                    ",".join(tools_used) or "（无）")
-        emit("model_completed", message="回答已完成校验", status=status, model=model_name)
+        logger.info("[%s] 回答完成：模型=%s 状态=%s 工具=%s 反思=%d 端到端=%dms", request_id,
+                    model_name, status, ",".join(tools_used) or "（无）", reflections, elapsed_ms)
+        emit("model_completed", message="回答已完成校验", status=status, model=model_name,
+             latency_ms=elapsed_ms)
         return {
             "answer": final, "status": status, "scenario": "agent_tool_calling", "data": data,
             "citations": unique_citations, "trace": trace, "session_id": session_id,

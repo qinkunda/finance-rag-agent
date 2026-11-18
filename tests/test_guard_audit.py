@@ -43,18 +43,24 @@ class GuardAuditTest(unittest.TestCase):
         self.assertEqual(validation.missing, ("999",))
 
     def test_agent_blocks_unverified_number_and_persists_tool_audit(self):
+        # Reflection 闭环：首次终稿含未核验数字 → 回喂修正一次仍不合规 → 守卫拦截
         llm = MockLLM([
             tool_call("analyze_budget", {"metric": "execution"}),
             final("共有 999 个预算项目。"),
+            final("修正后仍有 999 个预算项目。"),
         ])
         sid = self.session("U-ACCOUNTANT")
         result = FinanceAgent(ROOT, self.db, llm=llm).try_handle("分析预算项目", sid)
         self.assertEqual(result["status"], "guard_blocked")
         self.assertIn("999", result["data"]["numeric_guard"]["missing"])
+        self.assertEqual(result["data"]["reflections"], 1)
+        self.assertIn("reflection", [step["step"] for step in result["trace"]])
         events = AgentAuditTrail(self.db).list_events()
         self.assertEqual({event["tool_name"] for event in events}, {"analyze_budget", "assistant_final"})
         self.assertTrue(all(event["question"] == "分析预算项目" for event in events))
         self.assertTrue(all(event["user_id"] == "U-ACCOUNTANT" for event in events))
+        final_event = next(e for e in events if e["tool_name"] == "assistant_final")
+        self.assertGreater(final_event["latency_ms"], 0, "终稿审计须记录端到端耗时")
 
     def test_prepare_expense_is_read_only_and_returns_structured_draft(self):
         llm = MockLLM([
@@ -74,6 +80,7 @@ class GuardAuditTest(unittest.TestCase):
         fallback_llm = MockLLM([
             tool_call("prepare_expense", {"city": "深圳", "days": 2, "lodging_price": 450}),
             final("合计 1000 元。"),
+            final("修正后合计仍为 1000 元。"),
         ])
         guarded = FinanceAgent(ROOT, self.db, llm=fallback_llm).try_handle("帮我报销深圳出差2天住宿450元", sid)
         self.assertEqual(guarded["status"], "guard_blocked")
@@ -84,6 +91,7 @@ class GuardAuditTest(unittest.TestCase):
         llm = MockLLM([
             tool_call("search_policy", {"query": "没有验收单可以付款吗"}),
             final("根据第 4.2 条，没有验收单也可以直接付款。"),
+            final("修正：依据第 4.2 条，没有验收单也可以直接付款。"),
         ])
         sid = self.session("U-EMP-001")
         result = FinanceAgent(ROOT, self.db, llm=llm).try_handle("没有验收单可以直接付款吗", sid)

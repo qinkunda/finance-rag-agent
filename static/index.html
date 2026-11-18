@@ -556,13 +556,14 @@ function resultModelLabel(result) {
   const routeStep = trace.find(x => x.step === 'model_route');
   const model = d.model_used || fallbackStep?.to || routeStep?.model || '';
   const modeLine = d.execution_mode ? `<br><small style="color:var(--muted)">${esc(d.execution_mode)}</small>` : '';
+  const perfLine = (d.total_latency_ms != null) ? `<br><small style="color:var(--muted)">端到端 ${d.total_latency_ms} ms${d.reflections ? `｜反思修正 ${d.reflections} 次` : ''}${d.plan_steps ? `｜规划 ${d.plan_steps} 步` : ''}</small>` : '';
   if (model) {
     const fellBack = d.model_fell_back || !!fallbackStep;
     const from = fellBack ? `<span class="status issue">${esc('由 ' + (fallbackStep?.from || '主模型') + ' 降级')}</span> ` : '';
-    return `${from}<span class="status done">${esc(model)}</span>${modeLine}`;
+    return `${from}<span class="status done">${esc(model)}</span>${modeLine}${perfLine}`;
   }
   if (d.execution_mode || result?.platform_mode === 'offline') {
-    return `<span class="status">离线规则引擎</span>${modeLine}`;
+    return `<span class="status">离线规则引擎</span>${modeLine}${perfLine}`;
   }
   return '<div class="empty">该回答未记录模型信息</div>';
 }
@@ -734,12 +735,13 @@ function metric(value, label) { return `<div class="metric"><span class="metric-
 function renderAuditStats(s) {
   if (!s.total) return '<div class="empty">所选时间窗口内暂无工具调用记录。向统一助手提问后刷新这里即可查看。</div>';
   const head = `<div class="metrics">${metric(s.total, '工具调用总次数')}${metric(pct(s.failure_rate), `失败率（${s.status_counts.error} 次）`)}${metric(pct(s.guard_blocked_rate), `数字守卫拦截率（${s.status_counts.guard_blocked} 次）`)}${metric(s.model_fallbacks, '模型降级次数')}</div>`;
-  const sub = `<div class="metrics">${metric(`${s.avg_latency_ms} ms`, '平均耗时')}${metric(`${s.max_latency_ms} ms`, '最长耗时')}${metric(s.distinct_sessions, '涉及会话数')}${metric(s.distinct_users, '涉及用户数')}</div>`;
+  const sub = `<div class="metrics">${metric(`${s.avg_answer_ms ?? 0} ms`, `平均回答耗时（端到端，${s.answers ?? 0} 次）`)}${metric(`${s.max_answer_ms ?? 0} ms`, '最长回答耗时')}${metric(s.reflection_fixes ?? 0, '反思自我修正次数')}${metric(s.distinct_sessions, '涉及会话数')}</div>`;
+  const sub2 = `<div class="metrics">${metric(`${s.avg_latency_ms} ms`, '工具层平均耗时')}${metric(`${s.max_latency_ms} ms`, '工具层最长耗时')}${metric(s.distinct_users, '涉及用户数')}${metric(s.model_fallbacks, '模型降级次数')}</div>`;
   const tools = s.by_tool.length ? `<h4>按工具拆分</h4><div class="data-list">${s.by_tool.map(x => `<div class="data-row"><strong>${esc(x.tool_name)}｜${x.count} 次｜失败率 ${esc(pct(x.failure_rate))}</strong><small>失败 ${x.errors} 次｜数字守卫拦截 ${x.guard_blocked} 次｜平均 ${x.avg_latency_ms} ms｜最长 ${x.max_latency_ms} ms</small></div>`).join('')}</div>` : '';
   const days = s.by_day.length ? `<h4>按日调用量（最近 ${s.by_day.length} 个有记录的日期）</h4><div class="data-list">${s.by_day.map(x => `<div class="data-row"><strong>${esc(x.day)}（UTC）</strong><small>${x.count} 次调用</small></div>`).join('')}</div>` : '';
   const modes = s.by_execution_mode.length ? `<h4>执行方式分布</h4><div class="data-list">${s.by_execution_mode.map(x => `<div class="data-row"><strong>${esc(x.execution_mode)}</strong><small>${x.count} 次｜占比 ${esc(pct(x.count / s.total))}</small></div>`).join('')}</div>` : '';
   const windowLabel = s.window_days ? `近 ${s.window_days} 天` : '全部时间';
-  return `<div class="notice">统计窗口：${esc(windowLabel)}｜数据全部来自 <code>agent_audit_events</code> 已有记录，只读聚合，不写库、不调用模型。</div>${head}${sub}${tools}${days}${modes}`;
+  return `<div class="notice">统计窗口：${esc(windowLabel)}｜数据全部来自 <code>agent_audit_events</code> 已有记录，只读聚合，不写库、不调用模型。</div>${head}${sub}${sub2}${tools}${days}${modes}`;
 }
 async function loadAuditStats() {
   try {

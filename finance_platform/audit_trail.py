@@ -115,6 +115,7 @@ class AgentAuditTrail:
                         "permission_denied_rate": 0.0, "avg_latency_ms": 0, "max_latency_ms": 0,
                         "distinct_users": 0, "distinct_sessions": 0, "by_status": [], "by_tool": [],
                         "by_day": [], "by_execution_mode": [], "model_fallbacks": 0,
+                        "answers": 0, "avg_answer_ms": 0, "max_answer_ms": 0, "reflection_fixes": 0,
                         "status_counts": {"error": 0, "guard_blocked": 0, "permission_denied": 0}}
 
             status_rows = conn.execute(
@@ -146,6 +147,17 @@ class AgentAuditTrail:
                     {"AND" if where else "WHERE"} (execution_mode='fallback' OR execution_mode LIKE '%回退%')""",
                 params
             ).fetchone()[0]
+            # 端到端回答耗时：assistant_final 的 latency_ms 现在记全链路（模型＋工具＋守卫＋反思）
+            answer_where = where + (" AND" if where else " WHERE") + " tool_name='assistant_final' AND latency_ms>0"
+            answer_row = conn.execute(
+                f"""SELECT COUNT(*) AS n,AVG(latency_ms) AS avg_ms,MAX(latency_ms) AS max_ms
+                    FROM agent_audit_events{answer_where}""", params
+            ).fetchone()
+            reflection_row = conn.execute(
+                f"""SELECT COUNT(*) AS n FROM agent_audit_events{answer_where}
+                    AND (arguments_json LIKE '%"reflections": 1%' OR arguments_json LIKE '%"reflections":1%')""",
+                params
+            ).fetchone()
 
         status_counts = {row["status"]: row["n"] for row in status_rows}
         errors = status_counts.get("error", 0)
@@ -162,6 +174,10 @@ class AgentAuditTrail:
             "distinct_users": summary["users"],
             "distinct_sessions": summary["sessions"],
             "model_fallbacks": fallbacks,
+            "answers": answer_row["n"],
+            "avg_answer_ms": round(answer_row["avg_ms"] or 0),
+            "max_answer_ms": answer_row["max_ms"] or 0,
+            "reflection_fixes": reflection_row["n"],
             "status_counts": {"error": errors, "guard_blocked": blocked, "permission_denied": denied},
             "by_status": [{"status": row["status"], "count": row["n"],
                            "ratio": round(row["n"] / total, 4)} for row in status_rows],

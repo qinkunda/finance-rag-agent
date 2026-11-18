@@ -97,6 +97,30 @@ class PolicySearch:
             score += idf * tf * 2.2 / (tf + 1.2 * length_norm)
         return score
 
+    _synonyms_cache: list[tuple[str, list[str]]] | None = None
+
+    @classmethod
+    def _synonyms(cls) -> list[tuple[str, list[str]]]:
+        if cls._synonyms_cache is None:
+            path = ROOT / "data" / "labels" / "query_synonyms.json"
+            if path.exists():
+                rows = json.loads(path.read_text(encoding="utf-8"))
+                cls._synonyms_cache = [(r["from"], r["to"]) for r in rows]
+            else:
+                cls._synonyms_cache = []
+        return cls._synonyms_cache
+
+    def _expand_query(self, question: str) -> str:
+        """口语→制度术语的确定性查询改写：命中词典则把术语词追加到查询尾部。
+
+        只增不改（原词保留），对术语原题零影响；词典是登记数据，可审计可回归。
+        """
+        extra: list[str] = []
+        for source, targets in self._synonyms():
+            if source in question:
+                extra.extend(t for t in targets if t not in question)
+        return question + (" " + " ".join(dict.fromkeys(extra)) if extra else "")
+
     def _lexical_search(self, question: str, user_role: str, top_k: int, as_of: str | None = None) -> list[dict[str, Any]]:
         permissions = set(get_user_permissions(user_role))
         states = self._document_states()
@@ -105,7 +129,8 @@ class PolicySearch:
             if self._active_document(chunk["document_id"], chunk["status"], as_of, states)
             and chunk["access_level"] in permissions
         ]
-        ranked = [(self._score(question, chunk["text"]), chunk) for chunk in candidates]
+        expanded = self._expand_query(question)
+        ranked = [(self._score(expanded, chunk["text"]), chunk) for chunk in candidates]
         ranked = [(score, chunk) for score, chunk in ranked if score > 0.15]
         ranked.sort(key=lambda pair: pair[0], reverse=True)
         results = []

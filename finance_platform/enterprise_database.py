@@ -124,11 +124,16 @@ CREATE TABLE IF NOT EXISTS agent_messages (
     content TEXT NOT NULL, created_at TEXT NOT NULL,
     PRIMARY KEY(session_id, seq)
 );
+CREATE TABLE IF NOT EXISTS agent_preferences (
+    user_id TEXT NOT NULL, pref_key TEXT NOT NULL, pref_value TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(user_id, pref_key)
+);
 """
 
 
 def ensure_state_schema(conn: sqlite3.Connection) -> None:
-    """幂等补建运行时状态表（pending_actions / agent_messages）。"""
+    """幂等补建运行时状态表（pending_actions / agent_messages / agent_preferences）。"""
     conn.executescript(STATE_SCHEMA)
 
 ROLE_ASSIGNEE = {

@@ -115,15 +115,16 @@ class HybridModeTest(unittest.TestCase):
 
 
 class ContrastScriptTest(unittest.TestCase):
-    """对照实验脚本：词法基线可离线复现，且量化出口语化差距。"""
+    """对照实验脚本：词法基线（含同义扩展）可离线复现，且不得劣于历史裸词法水平。"""
 
     def test_lexical_baseline_reproducible(self):
         from scripts.eval_paraphrase_contrast import evaluate_mode
         report = evaluate_mode("lexical")
         m = report["metrics"]
         self.assertEqual(m["gold_hit_at_3"], "9/9")
-        self.assertEqual(m["paraphrase_hit_at_1"], "4/9")
-        self.assertEqual(m["paraphrase_hit_at_3"], "5/9")
+        # 同义扩展后口语召回提升（历史裸词法 4/9、5/9 是改进前基线，只允许变好）
+        self.assertEqual(m["paraphrase_hit_at_1"], "7/9")
+        self.assertEqual(m["paraphrase_hit_at_3"], "9/9")
         self.assertFalse(m["degraded"])
         os.environ.pop("FINANCE_RETRIEVAL_MODE", None)
 

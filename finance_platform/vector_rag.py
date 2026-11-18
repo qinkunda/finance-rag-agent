@@ -158,6 +158,9 @@ class VectorKnowledgeBase:
             path = candidate if candidate.exists() else None
         if path is None or not path.exists() or os.getenv("FINANCE_ENABLE_RERANK", "true").lower() != "true":
             return hits
+        # 精排窗口上限：纯 CPU 上 CrossEncoder 逐对推理昂贵，只精排前 N 条，其余保持原序排在后面
+        window = min(max(int(os.getenv("FINANCE_RERANK_TOP_N", "6")), 1), 50)
+        head, tail = hits[:window], hits[window:]
         if self._reranker is None:
             from sentence_transformers import CrossEncoder
 
@@ -165,10 +168,10 @@ class VectorKnowledgeBase:
                 str(path), max_length=512,
                 processor_kwargs={"local_files_only": True}, model_kwargs={"local_files_only": True},
             )
-        scores = self._reranker.predict([[question, hit["text"]] for hit in hits])
-        for hit, score in zip(hits, scores):
+        scores = self._reranker.predict([[question, hit["text"]] for hit in head])
+        for hit, score in zip(head, scores):
             hit["rerank_score"] = float(score)
-        return sorted(hits, key=lambda item: item["rerank_score"], reverse=True)
+        return sorted(head, key=lambda item: item["rerank_score"], reverse=True) + tail
 
     def search(self, question: str, permissions: set[str], top_k: int = 3) -> list[dict[str, Any]]:
         store = self.load()
