@@ -36,9 +36,9 @@ def vector_status(root: Path = ROOT) -> dict[str, Any]:
 def dashscope_embeddings():
     from langchain_openai import OpenAIEmbeddings
 
-    api_key = os.getenv("DASHSCOPE_API_KEY")
+    api_key = os.getenv("DASHSCOPE_API_KEY") or os.getenv("FINANCE_LLM_API_KEY")
     if not api_key:
-        raise RuntimeError("向量检索需要 DASHSCOPE_API_KEY；无 Key 时请设置 FINANCE_OFFLINE_DEMO=true")
+        raise RuntimeError("向量检索需要 DASHSCOPE_API_KEY 或 FINANCE_LLM_API_KEY；无 Key 时请设置 FINANCE_RETRIEVAL_MODE=lexical")
     return OpenAIEmbeddings(
         model=os.getenv("FINANCE_EMBEDDING_MODEL", "text-embedding-v2"),
         openai_api_key=api_key,
@@ -193,9 +193,9 @@ def generate_answer(question: str, hits: list[dict[str, Any]]) -> str:
     """只依据已检索条款生成；无检索结果时不调用模型。"""
     from langchain_openai import ChatOpenAI
 
-    api_key = os.getenv("DASHSCOPE_API_KEY")
+    api_key = os.getenv("DASHSCOPE_API_KEY") or os.getenv("FINANCE_LLM_API_KEY")
     if not api_key:
-        raise RuntimeError("千问生成需要 DASHSCOPE_API_KEY")
+        raise RuntimeError("千问生成需要 DASHSCOPE_API_KEY 或 FINANCE_LLM_API_KEY")
     context = "\n\n".join(
         f"[{index}] {hit['title']} V{hit['version']} {hit['chunk_id']}\n{hit['text']}"
         for index, hit in enumerate(hits, 1)

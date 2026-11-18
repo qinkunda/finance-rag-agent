@@ -1,0 +1,11 @@
+[
+  {"query_id": "P-001", "question": "先打给供应商的钱能占合同的几成？", "role": "employee", "expected_document": "POL-PAYMENT-POLICY-2026", "based_on": "Q-001"},
+  {"query_id": "P-002", "question": "货到了但还没人签收确认，能不能直接把钱打过去？", "role": "employee", "expected_document": "POL-PAYMENT-POLICY-2026", "based_on": "Q-002"},
+  {"query_id": "P-003", "question": "我手上还能花多少钱是怎么算出来的？", "role": "employee", "expected_document": "POL-BUDGET-POLICY-2026", "based_on": "Q-003"},
+  {"query_id": "P-004", "question": "银行那边和账上数字一样就能直接勾掉吗？", "role": "employee", "expected_document": "POL-RECONCILIATION-POLICY-2026", "based_on": "Q-004"},
+  {"query_id": "P-005", "question": "开票的时候不知道几个点，能自己估一个吗？", "role": "employee", "expected_document": "POL-INVOICE-POLICY-2026", "based_on": "Q-005"},
+  {"query_id": "P-007", "question": "合作方换收款卡号了，能让机器人帮忙改掉吗？", "role": "employee", "expected_document": "POL-SUPPLIER-MASTER-POLICY-2026", "based_on": "Q-007"},
+  {"query_id": "P-008", "question": "系统里点了确认，是不是钱就真的出去了？", "role": "employee", "expected_document": "POL-PAYMENT-EXCEPTION-WORKFLOW-2026", "based_on": "Q-008"},
+  {"query_id": "P-009", "question": "算还能花多少的时候，被占住的那部分算不算进去？", "role": "employee", "expected_document": "POL-BUDGET-POLICY-2026", "based_on": "Q-009"},
+  {"query_id": "P-010", "question": "账本里两条记录的外部编号撞了，能直接并成一条吗？", "role": "employee", "expected_document": "POL-RECONCILIATION-POLICY-2026", "based_on": "Q-010"}
+]

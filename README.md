@@ -288,7 +288,17 @@ python -m finance_platform.ingestion
 
 `data/catalog.json` 是唯一文档入口，管线不会扫描未登记文件。Chunk 和 Manifest 包含 `document_id`、版本、状态、权限、来源路径、解析／清洗／切分器及 SHA-256，支持血缘追溯。
 
-### 可选在线 Chroma 向量 RAG
+### 检索模式：默认 hybrid（BM25＋向量 RRF 融合），可切 lexical / vector
+
+`FINANCE_RETRIEVAL_MODE` 支持三档，**默认 `hybrid`**：
+
+| 模式 | 召回 | 依赖 | 适用 |
+| --- | --- | --- | --- |
+| `hybrid`（默认） | BM25 与 Chroma 向量双路各取候选 → RRF 名次融合去重 → 本地 BGE 精排（可选） | embedding API（仅问题编码）＋已建索引 | 生产口径：术语精确匹配与口语改写兼顾 |
+| `vector` | 纯向量语义召回 | 同上 | 语义主导场景 |
+| `lexical` | 纯 BM25（中文双字切分） | 零外部依赖 | 离线演示、测试、断网兜底 |
+
+两路召回的权限过滤与 `as_of` 生效期过滤口径一致（fail-closed）；hybrid/vector 任一环失败即整体显式降级为 `lexical_fallback` 并标注原因，不静默冒充语义检索。本地精排失败不致命，退回 RRF 序。金标准验收脚本固定跑 `lexical` 基线以保证离线可复现。
 
 1. 复制配置，并只在本地 `.env` 填入真实 Key：
 
@@ -299,9 +309,9 @@ python -m finance_platform.ingestion
 2. 配置：
 
    ```text
-   DASHSCOPE_API_KEY=你的真实Key
+   DASHSCOPE_API_KEY=你的真实Key（或复用 FINANCE_LLM_API_KEY，两处取键口径一致）
    FINANCE_OFFLINE_DEMO=false
-   FINANCE_RETRIEVAL_MODE=vector
+   FINANCE_RETRIEVAL_MODE=hybrid
    FINANCE_EMBEDDING_MODEL=text-embedding-v2
    FINANCE_LLM_MODEL=qwen-plus
    FINANCE_LLM_SMALL_MODEL=qwen-flash
@@ -403,15 +413,24 @@ python mcp_server/test_mcp_client.py
 
 本次已实际完成：
 
-- **95 组自动化测试通过**（Windows／Python 3.14／`FINANCE_OFFLINE_DEMO=true` 实测）：
+- **103 组自动化测试通过**（Windows／Python 3.14／`FINANCE_OFFLINE_DEMO=true` 实测）：
   - 原平台契约 12 组 + 企业平台 13 组 + Agent 12 组 + Copilot 9 组 + 审计守卫 7 组 + 流式路由 4 组（以上为原有基线 57 组）；
   - 金标准制度检索验收 5 组（`tests/test_gold_eval.py`，对应 `scripts/eval_gold_retrieval.py` 的六项确定性检查：检索命中、拒答准确率、权限单调性、版本生效期、引用可追溯、数字守卫）；
   - 状态落库 4 组（`tests/test_state_persistence.py`：确认门跨实例共享、角色不匹配不消费待办、跨实例撤销、会话记忆持久化与截断）；
   - 会话安全 5 组（`tests/test_session_security.py`：服务端签发编号、拒绝自造编号、不能抢占他人会话、可恢复本人会话、停用用户拒绝）；
   - 审计统计 11 组（`tests/test_audit_stats.py`：空表契约、失败率／拦截率口径、模型降级双标记、时间窗口过滤与裁剪、只读性、接口权限与真实调用联动）；
-  - 模型可观测性 13 组（`tests/test_model_observability.py`：内置六档降级链顺序与去重、环境变量追加、降级逐档日志与全链耗尽日志、返回数据 `model_used`／`model_fell_back` 标注、离线链路引擎标注；全部使用桩，零在线调用）。
+  - 模型可观测性 13 组（`tests/test_model_observability.py`：内置六档降级链顺序与去重、环境变量追加、降级逐档日志与全链耗尽日志、返回数据 `model_used`／`model_fell_back` 标注、离线链路引擎标注；全部使用桩，零在线调用）；
+  - 混合检索 8 组（`tests/test_hybrid_retrieval.py`：默认 hybrid、非法模式拒绝、RRF 融合去重与双路加分、向量路权限集透传、向量失败显式降级、向量命中生效期过滤、hybrid 生成门、口语对照词法基线复现；向量路用桩，零在线调用）。
   - 覆盖业务流程、权限、SQLite／Chroma 资源释放、工具调用、数字拦截、预填不写库、审计持久化与聚合、SSE、模型路由与降级可观测、跨进程状态与会话编号安全。
-- **金标准检索验收通过**（`data/labels/gold_policy_queries.json` 10 条：9 条可检索题 + 1 条应拒答题）。运行 `python scripts/eval_gold_retrieval.py`（离线、`FINANCE_RETRIEVAL_MODE=lexical`），2026-11-17 实测结果：hit@1 = 9/9、hit@3 = 9/9、拒答准确 1/1（Q-006 被拦截）、权限无泄漏、权限单调性通过、版本生效期检查 4/4、引用可追溯 27/27、数字守卫注入拦截通过。该口径是新统一平台的确定性验收，与第 11 节的原 RAGAS 历史指标互相独立，不可混用。
+- **检索模式对照实验（2026-11-18 实测，`scripts/eval_paraphrase_contrast.py`）**：把金标准 9 道可答题逐题改写为避开制度术语的口语问法（`data/labels/paraphrase_queries.json`），同一语料同一权限口径对照：
+
+  | 模式 | 术语原题 hit@1 / hit@3 | 口语改写 hit@1 / hit@3 |
+  | --- | --- | --- |
+  | lexical（BM25） | 9/9 ／ 9/9 | 4/9 ／ 5/9 |
+  | hybrid（BM25＋向量 RRF，精排关） | 9/9 ／ 9/9 | **5/9 ／ 8/9** |
+
+  **结论**：①术语问法下词法满分是测试集偏差，不能外推到真实用户——口语化使词法 hit@3 从 9/9 跌至 5/9；②混合检索把口语 hit@3 拉回 8/9（救回 P-003 预算口径、P-007 供应商账户、P-009 冻结金额三题），且不伤术语原题；③仍漏的 P-002（"货到了没人签收能不能打钱"）与制度术语距离过大，属语料覆盖与查询改写问题，不是排序问题——这是下一步（查询改写/同义扩展）的明确输入；④因此**生产默认 hybrid，lexical 仅作离线演示与显式降级兜底**。本实验固化于 `tests/test_hybrid_retrieval.py`（词法基线可离线复现）与 `output/paraphrase_contrast_20261118.json`。诚实边界：本次 hybrid 关闭了本地 BGE 精排（纯 CPU 推理过慢），开启精排的数字未验收；18 题小样本只证明方向，不代表大规模语料结论。
+- **金标准检索验收通过**（`data/labels/gold_policy_queries.json` 10 条：9 条可检索题 + 1 条应拒答题）。运行 `python scripts/eval_gold_retrieval.py`（固定 lexical 基线、离线），2026-11-17 实测结果：hit@1 = 9/9、hit@3 = 9/9、拒答准确 1/1（Q-006 被拦截）、权限无泄漏、权限单调性通过、版本生效期检查 4/4、引用可追溯 27/27、数字守卫注入拦截通过。该口径是新统一平台的确定性验收，与第 11 节的原 RAGAS 历史指标互相独立，不可混用。
 - **真实 MCP stdio 协议测试通过**：发现 6 个工具并完成 6 次协议调用；全量对账结果为 113 笔匹配、7 项差异。
 - **真实浏览器验收通过**：报销退补、PR-001 审批至关闭、PR-019 新建、CNY-OPER-002 对账及 BK-004 复核关闭、图谱与越权拦截、组织／供应商／预算／制度变更、新建报销和统一助手。
 - **桌面与 390px 手机布局验收通过**：逐页检查总览、业务、对账、图谱、变更管理和助手；正常操作无 JavaScript 错误，无横向溢出；弹窗按钮、Esc 和遮罩关闭可用。

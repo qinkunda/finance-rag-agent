@@ -32,7 +32,9 @@ if str(ROOT) not in sys.path:
 import os
 
 os.environ.setdefault("FINANCE_OFFLINE_DEMO", "true")
-os.environ.pop("FINANCE_RETRIEVAL_MODE", None)
+# 金标准验收固定跑词法基线（离线、零 API、可复现）；
+# 混合/向量模式的对照见 scripts/eval_paraphrase_contrast.py。
+os.environ["FINANCE_RETRIEVAL_MODE"] = "lexical"
 
 from finance_platform.number_guard import validate_answer_numbers
 from finance_platform.policy_search import PolicySearch

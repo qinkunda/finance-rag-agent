@@ -39,9 +39,11 @@ class PolicySearch:
         self.total = len(self.chunks)
         configured = os.getenv("FINANCE_RETRIEVAL_MODE", "").strip().lower()
         offline = os.getenv("FINANCE_OFFLINE_DEMO", "true").lower() == "true"
-        self.mode = configured or ("lexical" if offline else "vector")
-        if self.mode not in {"lexical", "vector"}:
-            raise ValueError("FINANCE_RETRIEVAL_MODE 仅支持 lexical 或 vector")
+        # 默认 hybrid：BM25＋向量 RRF 融合＋本地精排（企业主流做法）；
+        # 向量或精排不可用时显式降级并标注原因，绝不静默冒充。
+        self.mode = configured or "hybrid"
+        if self.mode not in {"lexical", "vector", "hybrid"}:
+            raise ValueError("FINANCE_RETRIEVAL_MODE 仅支持 lexical、vector 或 hybrid")
         self._vector = None
         self.last_search_mode = self.mode
         self.fallback_reason = None
@@ -136,7 +138,48 @@ class PolicySearch:
             except Exception as exc:
                 self.last_search_mode = "lexical_fallback"
                 self.fallback_reason = str(exc)[:300]
+        elif self.mode == "hybrid":
+            try:
+                return self._hybrid_search(question, user_role, top_k, as_of, states)
+            except Exception as exc:
+                self.last_search_mode = "lexical_fallback"
+                self.fallback_reason = str(exc)[:300]
         return self._lexical_search(question, user_role, top_k, as_of)
+
+    def _hybrid_search(self, question: str, user_role: str, top_k: int,
+                       as_of: str | None, states: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+        """BM25＋向量双路召回 → RRF 融合 → 本地 BGE 精排。
+
+        权限与生效期过滤对两路一视同仁（fail-closed）；任一路失败即整体
+        显式降级为词法并由 search() 标注 lexical_fallback，不静默混用。
+        """
+        permissions = set(get_user_permissions(user_role))
+        pool = max(top_k * 5, 15)
+        lexical_hits = self._lexical_search(question, user_role, pool, as_of)
+        vector_hits = [hit for hit in self.vector.search(question, permissions, pool)
+                       if self._active_document(hit["document_id"], "active", as_of, states)]
+
+        # RRF（Reciprocal Rank Fusion）：只依赖名次不依赖分数量纲，k=60 为惯例值
+        fused: dict[str, dict[str, Any]] = {}
+        scores: Counter = Counter()
+        for hits in (lexical_hits, vector_hits):
+            for rank, hit in enumerate(hits, 1):
+                chunk_id = hit["chunk_id"]
+                scores[chunk_id] += 1.0 / (60 + rank)
+                if chunk_id not in fused:
+                    fused[chunk_id] = dict(hit)
+        ranked_ids = [chunk_id for chunk_id, _ in scores.most_common()]
+        merged = []
+        for chunk_id in ranked_ids:
+            hit = fused[chunk_id]
+            hit["rrf_score"] = round(scores[chunk_id], 6)
+            merged.append(hit)
+        # 本地精排失败（模型缺失等）不致命：退回 RRF 序，仍属 hybrid 结果
+        try:
+            merged = self.vector._rerank(question, merged)
+        except Exception:
+            pass
+        return merged[:top_k]
 
     @staticmethod
     def _citations(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -164,7 +207,7 @@ class PolicySearch:
         citations = self._citations(hits)
         contexts = [hit["text"] for hit in hits]
         numeric_guard = None
-        if self.last_search_mode == "vector" and os.getenv("FINANCE_GENERATION_ENABLED", "true").lower() == "true":
+        if self.last_search_mode in {"vector", "hybrid"} and os.getenv("FINANCE_GENERATION_ENABLED", "true").lower() == "true":
             from .llm_routing import model_for_question
             from .vector_rag import generate_answer
 
