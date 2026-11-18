@@ -418,7 +418,7 @@ python mcp_server/test_mcp_client.py
 
 本次已实际完成：
 
-- **114 组自动化测试通过**（Windows／Python 3.14／`FINANCE_OFFLINE_DEMO=true` 实测）：
+- **118 组自动化测试通过**（Windows／Python 3.14／`FINANCE_OFFLINE_DEMO=true` 实测）：
   - 原平台契约 12 组 + 企业平台 13 组 + Agent 12 组 + Copilot 9 组 + 审计守卫 7 组 + 流式路由 4 组（以上为原有基线 57 组）；
   - 金标准制度检索验收 5 组（`tests/test_gold_eval.py`，对应 `scripts/eval_gold_retrieval.py` 的六项确定性检查：检索命中、拒答准确率、权限单调性、版本生效期、引用可追溯、数字守卫）；
   - 状态落库 4 组（`tests/test_state_persistence.py`：确认门跨实例共享、角色不匹配不消费待办、跨实例撤销、会话记忆持久化与截断）；
@@ -426,7 +426,7 @@ python mcp_server/test_mcp_client.py
   - 审计统计 11 组（`tests/test_audit_stats.py`：空表契约、失败率／拦截率口径、模型降级双标记、时间窗口过滤与裁剪、只读性、接口权限与真实调用联动）；
   - 模型可观测性 13 组（`tests/test_model_observability.py`：内置六档降级链顺序与去重、环境变量追加、降级逐档日志与全链耗尽日志、返回数据 `model_used`／`model_fell_back` 标注、离线链路引擎标注；全部使用桩，零在线调用）；
   - 混合检索 8 组（`tests/test_hybrid_retrieval.py`：默认 hybrid、非法模式拒绝、RRF 融合去重与双路加分、向量路权限集透传、向量失败显式降级、向量命中生效期过滤、hybrid 生成门、口语对照词法基线复现；向量路用桩，零在线调用）；
-  - 智能体新能力 11 组（`tests/test_agent_capabilities.py`：Reflection 修正成功/首稿即过不触发、Planner 复合拆解/单意图跳过/轨迹记录、偏好写入读取/用户隔离/键白名单/提示注入、同义扩展只增不改/P-002 救回、统计端到端耗时与反思计数；全部用桩，零在线调用）。
+  - 智能体新能力 16 组（`tests/test_agent_capabilities.py`：Reflection 修正成功/首稿即过不触发、Planner 复合拆解/单意图跳过/轨迹记录、偏好写入读取/用户隔离/键白名单/提示注入、同义扩展只增不改/P-002 救回、统计端到端耗时与反思计数、检索工具只回条款原文不做第二次生成/敏感拒答保留、口语财务问题强制工具门/未调工具走确定性兜底；全部用桩，零在线调用）。
   - 覆盖业务流程、权限、SQLite／Chroma 资源释放、工具调用、数字拦截、预填不写库、审计持久化与聚合、SSE、模型路由与降级可观测、跨进程状态与会话编号安全。
 - **检索模式对照实验（两轮实测，`scripts/eval_paraphrase_contrast.py`）**：把金标准 9 道可答题逐题改写为避开制度术语的口语问法（`data/labels/paraphrase_queries.json`），同一语料同一权限口径对照：
 
