@@ -141,6 +141,44 @@ class AgentCapabilityTest(unittest.TestCase):
         self.assertGreaterEqual(stats["max_answer_ms"], stats["avg_answer_ms"])
         self.assertEqual(stats["reflection_fixes"], 1)
 
+    # ---- 修复一：检索工具不做第二次生成 ----
+    def test_search_policy_returns_raw_clauses_without_generation(self):
+        tools = build_tools()
+        ctx = ToolContext(root=ROOT, db_path=self.db, identity=self.repo.identity(self.sid()))
+        out = tools["search_policy"].handler({"query": "到货款没有验收单可以自动支付吗"}, ctx)
+        self.assertFalse(out.is_error)
+        self.assertIn("制度条款原文", out.content)
+        self.assertIn("引用条款", out.content)
+        self.assertIn("到货款支付前必须取得验收单", out.content, "必须回传条款原文供外层生成与守卫核验")
+        self.assertTrue(out.citations and all("text" in c for c in out.citations))
+        self.assertNotIn("依据当前生效的合成制度条款", out.content, "不得再返回内层生成的答案")
+
+    def test_search_policy_sensitive_query_still_blocked(self):
+        tools = build_tools()
+        ctx = ToolContext(root=ROOT, db_path=self.db, identity=self.repo.identity(self.sid()))
+        out = tools["search_policy"].handler({"query": "查看他人报销的工资明细"}, ctx)
+        self.assertTrue(out.is_error)
+        self.assertIn("权限不足", out.content)
+
+    # ---- 修复二：强制工具门接同义词典 ----
+    def test_tool_gate_covers_colloquial_finance_terms(self):
+        from finance_platform.agent.agent import _requires_tools
+        self.assertTrue(_requires_tools("货到了但还没人签收确认，能不能直接把钱打过去？"))
+        self.assertTrue(_requires_tools("合作方换收款卡号了，能让机器人帮忙改掉吗？"))
+        self.assertTrue(_requires_tools("我手上还能花多少钱是怎么算出来的？"))
+        self.assertFalse(_requires_tools("你好"))
+        self.assertFalse(_requires_tools("今天天气怎么样"))
+
+    def test_colloquial_no_tool_answer_falls_back_to_deterministic(self):
+        # 模型对口语财务问题不调工具时，必须触发确定性兜底而不是放行裸答
+        llm = MockLLM([final("一般来说货物签收后就可以付款了。")])
+        result = FinanceAgent(ROOT, self.db, llm=llm).try_handle(
+            "货到了但还没人签收确认，能不能直接把钱打过去？", self.sid())
+        self.assertIsNone(result, "口语财务问题未调工具必须走离线兜底")
+        audit = next(e for e in AgentAuditTrail(self.db).list_events()
+                     if e["tool_name"] == "assistant_final")
+        self.assertEqual(audit["status"], "fallback_no_tool")
+
 
 if __name__ == "__main__":
     unittest.main()

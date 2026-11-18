@@ -114,9 +114,14 @@ class PolicySearch:
         """口语→制度术语的确定性查询改写：命中词典则把术语词追加到查询尾部。
 
         只增不改（原词保留），对术语原题零影响；词典是登记数据，可审计可回归。
+        智能体强制工具门也复用本方法，保证路由与检索同一口径。
         """
+        return self._expand_query_text(question)
+
+    @classmethod
+    def _expand_query_text(cls, question: str) -> str:
         extra: list[str] = []
-        for source, targets in self._synonyms():
+        for source, targets in cls._synonyms():
             if source in question:
                 extra.extend(t for t in targets if t not in question)
         return question + (" " + " ".join(dict.fromkeys(extra)) if extra else "")

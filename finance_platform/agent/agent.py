@@ -14,6 +14,7 @@ from ..audit_trail import AgentAuditTrail
 from ..database import connect
 from ..enterprise_database import EnterpriseRepository, ensure_state_schema, utc_now
 from ..number_guard import validate_answer_numbers
+from ..policy_search import PolicySearch
 from .planner import plan_prompt, plan_question
 from .tools import ToolContext, build_tools
 
@@ -95,8 +96,18 @@ def _safe_policy_answer(citations: list[dict]) -> str:
 
 _TOOL_REQUIRED_TERMS = (
     "财务", "报销", "差旅", "住宿", "付款", "合同", "预算", "对账", "发票",
-    "税率", "质保金", "验收单", "供应商", "成本", "费用", "制度", "限额",
+    "税率", "质保金", "验收单", "供应商", "成本", "费用", "制度", "限额", "账户",
 )
+
+
+def _requires_tools(question: str) -> bool:
+    """财务问题必须调工具的门：按同义扩展后的口径匹配，口语问法不能绕过检索。
+
+    与 PolicySearch 共用同一本登记词典（签收→验收单、打钱→付款…），
+    路由门与检索层口径一致；词典缺失时退化为原字面匹配。
+    """
+    expanded = PolicySearch._expand_query_text(question)
+    return any(term in expanded for term in _TOOL_REQUIRED_TERMS)
 
 
 class FinanceAgent:
@@ -266,7 +277,7 @@ class FinanceAgent:
         else:
             final = "已调用多个工具但仍未形成结论，请把问题拆小或补充条件后再试。"
 
-        if not tools_used and any(term in question for term in _TOOL_REQUIRED_TERMS):
+        if not tools_used and _requires_tools(question):
             self.audit.record(
                 request_id=request_id, session_id=session_id, identity=identity, question=question,
                 tool_name="assistant_final", arguments={"tools_used": []},

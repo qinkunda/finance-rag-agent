@@ -212,21 +212,37 @@ def _travel_precheck(args: dict, ctx: ToolContext) -> ToolResult:
 
 
 def _search_policy(args: dict, ctx: ToolContext) -> ToolResult:
+    """检索条款原文返回给外层智能体；不在工具内做第二次 LLM 生成。
+
+    生成收敛到外层终稿一次完成（省一次模型调用与延迟）；
+    权限拒答仍在检索层 fail-closed，引用与原文完整回传。
+    """
     query = str(args.get("query") or "").strip()
     if not query:
         return ToolResult("缺少必需参数 query", is_error=True)
     role = ctx.identity.get("knowledge_role") or "employee"
-    answer = PolicySearch(ctx.root, ctx.db_path).answer(query, user_role=role)
-    if answer.get("blocked"):
-        return ToolResult(answer["answer"], is_error=True)
-    citation_text = "；".join(
-        f"{c.get('document_id', '')}《{c.get('title', '')}》{c.get('version', '')}"
-        for c in answer.get("citations") or []) or "无"
+    search = PolicySearch(ctx.root, ctx.db_path)
+    if role != "admin" and any(term in query for term in ("个人明细", "报销单据", "工资", "薪资", "他人报销")):
+        return ToolResult("权限不足：该问题涉及个人或敏感明细，已按最小权限原则拦截。", is_error=True)
+    hits = search.search(query, user_role=role)
+    if not hits:
+        return ToolResult("知识库中未找到可回答该问题的有效条款。", is_error=True)
+    lines = [f"检索模式：{search.last_search_mode}"]
+    if search.fallback_reason:
+        lines.append(f"降级原因：{search.fallback_reason}")
     citation_items = []
-    for citation, context in zip(answer.get("citations") or [], answer.get("contexts") or []):
-        citation_items.append({**citation, "text": context})
-    return ToolResult(f"制度检索结果：\n{answer['answer']}\n引用条款：{citation_text}",
-                      citations=citation_items)
+    for index, hit in enumerate(hits[:3], 1):
+        lines.append(f"[{index}] {hit['title']} {hit['version']}（{hit['document_id']}，{hit['chunk_id']}）\n{hit['text']}")
+        citation_items.append({
+            "document_id": hit["document_id"], "chunk_id": hit["chunk_id"],
+            "title": hit["title"], "version": hit["version"],
+            "effective_date": hit["effective_date"], "source_path": hit["source_path"],
+            "text": hit["text"],
+        })
+    citation_text = "；".join(
+        f"{c['document_id']}《{c['title']}》{c['version']}" for c in citation_items)
+    return ToolResult("制度条款原文（依据以下条款回答，不得补充外部知识）：\n" + "\n".join(lines)
+                      + f"\n引用条款：{citation_text}", citations=citation_items)
 
 
 def _prepare_expense(args: dict, ctx: ToolContext) -> ToolResult:
