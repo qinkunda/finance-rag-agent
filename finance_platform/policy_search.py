@@ -150,16 +150,20 @@ class PolicySearch:
         return results
 
     def search(self, question: str, user_role: str = "employee", top_k: int = 3,
-               as_of: str | None = None) -> list[dict[str, Any]]:
+               as_of: str | None = None, mode: str | None = None) -> list[dict[str, Any]]:
         question = question.strip()
         if not question:
             raise ValueError("question 不能为空")
         if len(question) > 1000:
             raise ValueError("question 不能超过 1000 字")
+        # mode 供调用方按需覆盖（如仅展示条款出处时走轻量词法）；缺省用实例默认模式
+        effective_mode = mode or self.mode
+        if effective_mode not in {"lexical", "vector", "hybrid"}:
+            raise ValueError("检索模式仅支持 lexical、vector 或 hybrid")
         states = self._document_states()
-        self.last_search_mode = self.mode
+        self.last_search_mode = effective_mode
         self.fallback_reason = None
-        if self.mode == "vector":
+        if effective_mode == "vector":
             try:
                 hits = self.vector.search(question, set(get_user_permissions(user_role)), max(top_k * 3, top_k))
                 return [hit for hit in hits if self._active_document(
@@ -168,7 +172,7 @@ class PolicySearch:
             except Exception as exc:
                 self.last_search_mode = "lexical_fallback"
                 self.fallback_reason = str(exc)[:300]
-        elif self.mode == "hybrid":
+        elif effective_mode == "hybrid":
             try:
                 return self._hybrid_search(question, user_role, top_k, as_of, states)
             except Exception as exc:

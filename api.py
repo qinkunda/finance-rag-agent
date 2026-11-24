@@ -21,6 +21,7 @@ from finance_platform.copilot import FinanceCopilot
 from finance_platform.database import connect
 from finance_platform.enterprise_database import EnterpriseRepository
 from finance_platform.graph import FinanceGraphService
+from finance_platform.impact import ImpactAnalyzer
 from finance_platform.orchestrator import UnifiedFinancePlatform
 from finance_platform.llm_routing import model_for_question
 from finance_platform.vector_rag import vector_status
@@ -137,6 +138,11 @@ def get_changes() -> ChangeService:
 @lru_cache
 def get_graph() -> FinanceGraphService:
     return FinanceGraphService(db_path=get_platform().data.db_path)
+
+
+@lru_cache
+def get_impact() -> ImpactAnalyzer:
+    return ImpactAnalyzer(db_path=get_platform().data.db_path)
 
 
 @lru_cache
@@ -320,7 +326,10 @@ def enterprise_item(item_id: str, session_id: str) -> dict[str, Any]:
     item["allowed_actions"] = get_workflow().allowed_actions(identity, item)
     queries = {"expense": "差旅 住宿标准 审批 退补", "payment": "合同付款 发票 验收 供应商 预算",
                "reconciliation": "银行对账 差异 复核 关闭"}
-    hits = get_platform().policy.search(queries.get(item["scenario"], "财务制度"), identity["knowledge_role"], top_k=2)
+    # 详情页只需展示条款出处：走本机词法检索（毫秒级），
+    # 不触发向量接口与本地精排，避免每次点开事项都卡数秒。
+    hits = get_platform().policy.search(queries.get(item["scenario"], "财务制度"),
+                                        identity["knowledge_role"], top_k=2, mode="lexical")
     item["current_policy_citations"] = get_platform().policy._citations(hits)
     return item
 
@@ -420,6 +429,12 @@ def enterprise_assistant_stream(request: EnterpriseQueryRequest) -> StreamingRes
 @app.get("/enterprise/graph")
 def enterprise_graph(session_id: str, record_id: str | None = None, depth: int = 4) -> dict[str, Any]:
     return get_graph().query(session_id, record_id, depth)
+
+
+@app.get("/enterprise/impact")
+def enterprise_impact(session_id: str, record_id: str, depth: int = 4) -> dict[str, Any]:
+    """多跳影响分析：沿业务关系链推导波及范围、在途金额与传播路径（只读）。"""
+    return get_impact().analyze(session_id, record_id, depth)
 
 
 @app.get("/enterprise/audit-events")

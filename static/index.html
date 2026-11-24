@@ -251,7 +251,7 @@
       </section>
       <section class="view" id="view-graph">
         <div class="page-head"><div><h2>业务关系图谱</h2><p>由数据库明确关系生成，用于解释风险与影响追溯，不负责金额计算。</p></div><span class="page-code">RELATION / EVIDENCE</span></div>
-        <div class="panel"><div class="panel-body"><form id="graph-form" class="form-grid"><div class="field"><label for="graph-record">记录编号（如 PR-001、BX-2026-001）</label><input id="graph-record" value="PR-001" required></div><div class="form-actions"><button class="btn" type="submit">查询关系链</button><span class="badge">供应商—合同—里程碑—发票—验收—支付—凭证</span></div></form><div id="graph-content" style="margin-top:14px"><div class="empty">输入记录编号查询可见关系。</div></div></div></div>
+        <div class="panel"><div class="panel-body"><form id="graph-form" class="form-grid"><div class="field"><label for="graph-record">记录编号（如 PR-001、BX-2026-001）</label><input id="graph-record" value="PR-001" required></div><div class="form-actions"><button class="btn" type="submit">查询关系链</button><button class="btn secondary" type="button" id="impact-run">多跳影响分析</button><span class="badge">供应商—合同—里程碑—发票—验收—支付—凭证</span></div></form><div id="impact-content" style="margin-top:14px"></div><div id="graph-content" style="margin-top:14px"><div class="empty">输入记录编号查询可见关系。</div></div></div></div>
       </section>
       <section class="view" id="view-admin">
         <div class="page-head"><div><h2>变更管理</h2><p>当前状态即时生效，变更前后快照、执行人和生效时间完整留痕。</p></div><span class="page-code">EFFECTIVE CHANGE</span></div>
@@ -682,7 +682,25 @@ async function queryGraph(recordId) {
   catch (error) { $('graph-content').innerHTML = `<div class="empty">${esc(error.message)}</div>`; toast(error.message, true); }
   finally { setBusy(button, false); }
 }
+function renderImpact(r) {
+  const s = r.summary;
+  const head = `<div class="metrics">${metric(s.in_flight_items + s.pending_requests, '在途/待发起事项')}${metric(`¥ ${money(s.at_risk_amount)}`, '涉及金额')}${metric(s.affected_total, '关联节点数')}${metric(s.blocked_count, '将被阻断项')}</div>`;
+  const notice = `<div class="notice${s.blocked_reason ? ' issue' : ''}">${esc(r.narrative)}</div>`;
+  const rows = r.affected.filter(x => x.type === 'work_item' || x.type === 'payment_request' || x.type === 'vendor' || x.type === 'contract').map(x => {
+    const path = x.path.map(p => `${p.from} —${p.relation}→`).join(' ') + ' ' + x.id;
+    const flag = x.in_flight ? '<span class="status open">在途</span>' : (x.blocked_source ? '<span class="status issue">阻断源</span>' : '');
+    return `<div class="data-row"><strong>${esc(x.label)}｜${esc(graphTypeNames[x.type] || x.type)}｜${x.hops} 跳｜${esc(x.impact)} ${flag}</strong><small>${esc(x.status || '')}${x.amount ? '｜¥ ' + esc(money(x.amount)) : ''}｜传播路径：${esc(path)}</small></div>`;
+  }).join('');
+  $('impact-content').innerHTML = notice + head + (rows ? `<h4>受影响业务明细（含传播路径）</h4><div class="data-list">${rows}</div>` : '<div class="empty">该深度内无在途业务受影响</div>');
+}
+async function queryImpact(recordId) {
+  const button = $('impact-run'); setBusy(button, true);
+  try { const r = await api(`/enterprise/impact?session_id=${encodeURIComponent(state.sessionId)}&record_id=${encodeURIComponent(recordId)}&depth=4`); renderImpact(r); }
+  catch (error) { $('impact-content').innerHTML = `<div class="empty">${esc(error.message)}</div>`; toast(error.message, true); }
+  finally { setBusy(button, false); }
+}
 $('graph-form').addEventListener('submit', event => { event.preventDefault(); queryGraph($('graph-record').value.trim()); });
+$('impact-run').addEventListener('click', () => queryImpact($('graph-record').value.trim()));
 function graphNodeAction(nodeId) {
   const node = $('graph-content').querySelector(`[data-node-id="${CSS.escape(nodeId)}"]`);
   if (nodeId.startsWith('WI-')) { showView('overview'); openItem(nodeId); }

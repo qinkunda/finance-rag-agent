@@ -222,6 +222,8 @@ python -m uvicorn api:app --host 127.0.0.1 --port 8000
 - **最小 Planner（确定性拆解）**：复合请求（含"并且/然后/同时"等连接词且命中 ≥2 个意图）由 `agent/planner.py` 拆为有序子任务注入系统提示，轨迹含 `plan` 步骤；单意图零开销。刻意不用 LLM 自由规划写操作——写操作仍必须过人工确认门。
 - **长期偏好记忆**：`remember_preference`／`recall_preferences` 工具按用户写入 SQLite `agent_preferences`（白名单键：answer_style/default_city/report_focus/language），跨会话注入系统提示；按用户隔离，不能借偏好改角色权限。会话短期记忆（8 条）与确认门待办仍走 `agent_messages`／`pending_actions`。
 - **口语查询改写**：`data/labels/query_synonyms.json` 登记口语→制度术语映射（签收→验收单、打钱→付款等），词法检索前确定性扩展查询（只增不改原词，术语原题零影响）。实测把口语 hit@3 从 5/9 提到 9/9（见第 13 节对照实验）。
+- **多跳影响分析**：\GET /enterprise/impact\ 沿业务关系链推导变更波及范围（在途事项数、涉及金额、传播路径、阻断判定），预算/用户枢纽不穿透防止影响面虚高；权限与图谱同口径 fail-closed；图谱页新增“多跳影响分析”按钮。
+- **详情页性能**：事项详情的制度引用改走本机词法检索（实测 62.5s→32ms），问答主链路仍为混合检索。
 - **端到端耗时可观测**：`assistant_final` 审计的 `latency_ms` 记录全链路耗时（模型＋工具＋守卫＋反思），返回数据带 `total_latency_ms`／`reflections`／`plan_steps`，页面"生成模型"标签下展示；统计面板新增平均/最长回答耗时与反思修正次数。
 - **流式输出**：`POST /enterprise/assistant/stream` 使用 SSE 推送模型与工具进度，终稿通过数字校验后分段输出，前端打字机渲染，避免未校验数字提前上屏。
 - **模型路由与降级可观测**：简单问题默认 `qwen-flash`，复杂分析默认 `FINANCE_LLM_MODEL`；内置六档降级链 `qwen3.7-max → qwen-plus-latest → qwen3.5-plus → deepseek-v4.1-flash → qwen3.6-flash → qwen-flash`（每一档均经本仓 key 实测支持工具调用；`FINANCE_LLM_FALLBACK_MODELS` 可前置追加自定义档）。主模型额度用尽/不存在时逐档自动回退，鉴权失败等不可恢复错误直接抛出不浪费降级；每次回答在控制台日志打印实际使用模型与降级链，页面"依据与执行轨迹"顶部以"生成模型"标签展示（含降级来源），离线链路则标注引擎名；返回数据带 `data.model_used` / `data.model_fell_back`，审计表 `model_name` / `execution_mode` 同步留痕，统计面板"模型降级次数"聚合展示。
@@ -418,7 +420,7 @@ python mcp_server/test_mcp_client.py
 
 本次已实际完成：
 
-- **118 组自动化测试通过**（Windows／Python 3.14／`FINANCE_OFFLINE_DEMO=true` 实测）：
+- **127 组自动化测试通过**（Windows／Python 3.14／`FINANCE_OFFLINE_DEMO=true` 实测）：
   - 原平台契约 12 组 + 企业平台 13 组 + Agent 12 组 + Copilot 9 组 + 审计守卫 7 组 + 流式路由 4 组（以上为原有基线 57 组）；
   - 金标准制度检索验收 5 组（`tests/test_gold_eval.py`，对应 `scripts/eval_gold_retrieval.py` 的六项确定性检查：检索命中、拒答准确率、权限单调性、版本生效期、引用可追溯、数字守卫）；
   - 状态落库 4 组（`tests/test_state_persistence.py`：确认门跨实例共享、角色不匹配不消费待办、跨实例撤销、会话记忆持久化与截断）；
