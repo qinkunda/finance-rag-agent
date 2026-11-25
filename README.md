@@ -219,6 +219,7 @@ python -m uvicorn api:app --host 127.0.0.1 --port 8000
 - **数字校验守卫**：LLM 终稿中的阿拉伯数字、常见中文数字和百分比必须与工具证据匹配；引用编号不参与误判。无法核验时返回 `guard_blocked`，不展示原错误答案；有预填草稿时改用工具直接生成的安全说明。
 - **问答 → 预填 → 人工确认**：`prepare_expense`／`prepare_payment` 只返回结构化草稿，不直接写业务库。前端“填入表单并预览”只填充表单，用户仍须在原表单中确认提交。
 - **Reflection 自我修正**：终稿数字守卫拦下后，把缺失数字清单回喂模型重写一次（`MAX_REFLECTION_RETRIES=1`）；修正通过则正常返回，仍不合规则走确定性兜底（草稿安全说明／条款原文）。轨迹含 `reflection` 步骤，审计与统计面板记录修正次数。
+- **LangGraph StateGraph 编排**：7 节点（prepare/model_call/tool_execute/route_gate/guard/reflection/finalize）＋6 条件边，SqliteSaver 按请求落检查点支持断点恢复；依赖缺失显式回退旧循环。
 - **最小 Planner（确定性拆解）**：复合请求（含"并且/然后/同时"等连接词且命中 ≥2 个意图）由 `agent/planner.py` 拆为有序子任务注入系统提示，轨迹含 `plan` 步骤；单意图零开销。刻意不用 LLM 自由规划写操作——写操作仍必须过人工确认门。
 - **长期偏好记忆**：`remember_preference`／`recall_preferences` 工具按用户写入 SQLite `agent_preferences`（白名单键：answer_style/default_city/report_focus/language），跨会话注入系统提示；按用户隔离，不能借偏好改角色权限。会话短期记忆（8 条）与确认门待办仍走 `agent_messages`／`pending_actions`。
 - **口语查询改写**：`data/labels/query_synonyms.json` 登记口语→制度术语映射（签收→验收单、打钱→付款等），词法检索前确定性扩展查询（只增不改原词，术语原题零影响）。实测把口语 hit@3 从 5/9 提到 9/9（见第 13 节对照实验）。
@@ -420,7 +421,7 @@ python mcp_server/test_mcp_client.py
 
 本次已实际完成：
 
-- **127 组自动化测试通过**（Windows／Python 3.14／`FINANCE_OFFLINE_DEMO=true` 实测）：
+- **130 组自动化测试通过**（Windows／Python 3.14／`FINANCE_OFFLINE_DEMO=true` 实测）：
   - 原平台契约 12 组 + 企业平台 13 组 + Agent 12 组 + Copilot 9 组 + 审计守卫 7 组 + 流式路由 4 组（以上为原有基线 57 组）；
   - 金标准制度检索验收 5 组（`tests/test_gold_eval.py`，对应 `scripts/eval_gold_retrieval.py` 的六项确定性检查：检索命中、拒答准确率、权限单调性、版本生效期、引用可追溯、数字守卫）；
   - 状态落库 4 组（`tests/test_state_persistence.py`：确认门跨实例共享、角色不匹配不消费待办、跨实例撤销、会话记忆持久化与截断）；

@@ -189,6 +189,45 @@ class FinanceAgent:
 
     def try_handle(self, question: str, session_id: str,
                    on_event: Callable[[dict], None] | None = None) -> dict | None:
+        """LangGraph StateGraph 驱动入口；依赖不可用时显式回退旧循环。"""
+        if self.llm is None:
+            return None
+        try:
+            from .graph_flow import build_agent_graph, make_checkpointer
+        except Exception as exc:
+            logger.warning("LangGraph 不可用，回退旧循环：%s", exc)
+            return self._try_handle_legacy(question, session_id, on_event)
+        started_total = time.monotonic()
+        identity = self.repo.identity(session_id)
+        request_id = "REQ-" + uuid.uuid4().hex[:16].upper()
+        llm = self.llm.for_question(question) if hasattr(self.llm, "for_question") else self.llm
+        model_name = getattr(llm, "model", "llm")
+        execution_mode = f"LLM 工具调用（{model_name}）"
+
+        def emit(event_type: str, **payload) -> None:
+            if on_event:
+                on_event({"type": event_type, "request_id": request_id, **payload})
+
+        ctx = ToolContext(root=self.root, db_path=self.db_path, identity=identity)
+        state = {"question": question, "session_id": session_id, "request_id": request_id,
+                 "identity": identity, "model_name": model_name, "execution_mode": execution_mode}
+        # 运行时对象走 __ 前缀键：不写入检查点元数据（闭包不可序列化）
+        config = {"configurable": {"thread_id": request_id,
+                                   "__rt": {"llm": llm, "emit": emit, "ctx": ctx,
+                                            "started_total": started_total}},
+                  "recursion_limit": 50}
+        saver = make_checkpointer(self.db_path)
+        try:
+            graph = build_agent_graph(self, checkpointer=saver)
+            final_state = graph.invoke(state, config)
+        finally:
+            saver.conn.close()
+        if final_state.get("exit_no_tool"):
+            return None
+        return final_state.get("_result")
+
+    def _try_handle_legacy(self, question: str, session_id: str,
+                   on_event: Callable[[dict], None] | None = None) -> dict | None:
         if self.llm is None:
             return None
         started_total = time.monotonic()
